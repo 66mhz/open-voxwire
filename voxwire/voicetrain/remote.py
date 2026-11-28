@@ -47,7 +47,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from voicetrain import dataset
+from voicetrain import dataset, publish
 
 CONFIG_FILE = "train-host.json"
 DEFAULT_DIR = "voxwire-train"
@@ -273,12 +273,13 @@ def run(profile: dataset.Profile, host: Host, trainer_args: list[str] | None = N
     stage("fetch")
     incoming = Path(tempfile.mkdtemp(prefix=".incoming-", dir=profile.dir))
     try:
-        _fetch(host, f"cd {_q(prof)} && tar cf - model-mlx report.json", incoming)
+        # -h: on the training machine model-mlx is a link to its current version.
+        _fetch(host, f"cd {_q(prof)} && tar chf - model-mlx report.json", incoming)
         model, report_path = incoming / "model-mlx", incoming / "report.json"
         if not (model / "config.json").is_file() or not (model / "model.safetensors").is_file():
             raise RemoteError("the training machine returned no converted model")
         report = json.loads(report_path.read_text(encoding="utf-8"))
-        live, old = profile.dir / "model-mlx", profile.dir / ".model-mlx.old"
+        live = profile.dir / "model-mlx"
         if live.exists() and report.get("verdict") != "better":
             # Keep the model there: it may be the one dictation uses.
             report["installed"] = False
@@ -288,27 +289,14 @@ def run(profile: dataset.Profile, host: Host, trainer_args: list[str] | None = N
             stage("done")
             return report
         report["installed"] = True
-        # The report is written first (a full disk fails here, with nothing
-        # touched), then the model and the report change places together; on
-        # any failure both go back to what they were.
-        staged = profile.dir / ".report.json.new"
-        dataset._write_atomic(staged, json.dumps(report, indent=2, ensure_ascii=False) + "\n")
-        shutil.rmtree(old, ignore_errors=True)
-        moved = False
-        try:
-            if live.exists():
-                live.rename(old)
-                moved = True
-            model.rename(live)
-            os.replace(staged, profile.dir / "report.json")
-        except OSError:
-            if moved:
-                shutil.rmtree(live, ignore_errors=True)
-                old.rename(live)
-            staged.unlink(missing_ok=True)
-            raise
+        # The report travels inside the model folder, and report.json is a
+        # link into it: one switch of the model-mlx link (voicetrain.publish)
+        # changes the model and its scores together, and a failure changes
+        # neither.
+        dataset._write_atomic(model / "report.json", json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+        publish.publish(model, live)
+        publish.link(profile.dir / "report.json", "model-mlx/report.json")
         (profile.dir / LAST_RUN).unlink(missing_ok=True)
-        shutil.rmtree(old, ignore_errors=True)
     except (OSError, ValueError) as exc:
         raise RemoteError(f"installing the model failed: {exc}") from None
     finally:

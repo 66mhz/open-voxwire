@@ -1164,7 +1164,7 @@ def train_run_status(profile: str = voicedata.DEFAULT_PROFILE) -> dict:
                "report": None, "error": "", "lines": [], "progress": []}
     # The trained model's row in the model list, once its folder is in place.
     stt.refresh_voice_models(voicedata.DATA_DIR)
-    folder = str((prof.dir / "model-mlx").resolve())
+    folder = stt.models.model_path(prof.dir)
     model_key = next((k for k, spec in stt.MODELS.items() if spec.repo == folder), None)
     return {**job, "configured": host is not None, "config_error": problem,
             "host": host.host if host else None, "last_report": report,
@@ -1188,7 +1188,7 @@ def train_run(req: TrainProfileReq) -> dict:
     def installed(report: dict) -> None:
         # The new weights went into the same folder: drop the old ones if a
         # backend has them loaded, then rescan.
-        stt.forget_loaded(str((prof.dir / "model-mlx").resolve()))
+        stt.forget_loaded(stt.models.model_path(prof.dir))
         stt.refresh_voice_models(voicedata.DATA_DIR)
 
     started = _train_job.start(prof, host, on_done=installed)

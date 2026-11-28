@@ -149,7 +149,9 @@ cd voxwire && .venv/bin/python -m voicetrain.remote
 It sends the trainer's code (so both ends run the same version) and your
 manifest and clips over SSH, runs the trainer there, relays its log, and brings
 `model-mlx/` and `report.json` back into the profile. The model in use is
-replaced only after the new one has arrived whole, and only by one whose
+replaced only after the new one has arrived whole, in one step (`model-mlx` is a
+link to a version folder, with the report inside it, so the model and its
+scores always change together), and only by one whose
 cross-check says **better**: a run that isn't clearly better than the base
 leaves the model you have as it was (you may be dictating with it) and keeps
 its report as `last-run.json`. A first model is installed whatever its verdict,

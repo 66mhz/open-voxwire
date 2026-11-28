@@ -270,16 +270,23 @@ def test_a_failed_install_puts_back_both_the_model_and_its_report(rig, monkeypat
     (prof.dir / "model-mlx").mkdir()
     (prof.dir / "model-mlx" / "model.safetensors").write_text("the model in use")
     (prof.dir / "report.json").write_text('{"verdict": "better", "tuned_wer": 0.05}')
-    real_replace = remote.os.replace
 
-    def replace(src, dst):
-        if str(src).endswith(".report.json.new"):
-            raise OSError("No space left on device")
-        return real_replace(src, dst)
+    def full_disk(live, target):
+        raise OSError("No space left on device")
 
-    monkeypatch.setattr(remote.os, "replace", replace)
+    monkeypatch.setattr(remote.publish, "_point", full_disk)
     with pytest.raises(remote.RemoteError, match="installing the model failed: No space left"):
         remote.run(prof, host)
     assert (prof.dir / "model-mlx" / "model.safetensors").read_text() == "the model in use"
     assert json.loads((prof.dir / "report.json").read_text())["tuned_wer"] == 0.05
     assert sorted(p.name for p in prof.dir.iterdir() if p.name.startswith(".")) == []
+
+
+def test_a_model_and_its_report_change_together_in_one_switch(rig):
+    prof, host, _ = rig
+    remote.run(prof, host)
+    remote.run(prof, host)
+    live, report = prof.dir / "model-mlx", prof.dir / "report.json"
+    assert live.is_symlink() and report.is_symlink()
+    assert json.loads(report.read_text()) == json.loads((live / "report.json").read_text())
+    assert len(list(prof.dir.glob(".model-mlx.v*"))) == 2          # the one in use and the one before
