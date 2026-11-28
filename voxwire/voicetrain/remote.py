@@ -288,11 +288,25 @@ def run(profile: dataset.Profile, host: Host, trainer_args: list[str] | None = N
             stage("done")
             return report
         report["installed"] = True
+        # The report is written first (a full disk fails here, with nothing
+        # touched), then the model and the report change places together; on
+        # any failure both go back to what they were.
+        staged = profile.dir / ".report.json.new"
+        dataset._write_atomic(staged, json.dumps(report, indent=2, ensure_ascii=False) + "\n")
         shutil.rmtree(old, ignore_errors=True)
-        if live.exists():
-            live.rename(old)
-        model.rename(live)
-        dataset._write_atomic(profile.dir / "report.json", json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+        moved = False
+        try:
+            if live.exists():
+                live.rename(old)
+                moved = True
+            model.rename(live)
+            os.replace(staged, profile.dir / "report.json")
+        except OSError:
+            if moved:
+                shutil.rmtree(live, ignore_errors=True)
+                old.rename(live)
+            staged.unlink(missing_ok=True)
+            raise
         (profile.dir / LAST_RUN).unlink(missing_ok=True)
         shutil.rmtree(old, ignore_errors=True)
     except (OSError, ValueError) as exc:

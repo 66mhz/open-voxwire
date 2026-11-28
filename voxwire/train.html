@@ -260,6 +260,11 @@ function meter(on) {
 
 async function toggle() {
   if (busy || !mic || (!state?.next && !recording)) return;
+  // Record and Stop never take focus (see mousedown below), so a text box
+  // clicked earlier would keep it, and Space would type there instead of
+  // stopping the take.
+  const typing = document.activeElement;
+  if (typing && ["INPUT", "TEXTAREA"].includes(typing.tagName)) typing.blur();
   busy = true;
   try {
     if (!recording) {
@@ -333,6 +338,14 @@ function renderBench(b) {
     rows.append(row);
   }
   const label = k => (res.models.find(m => m.key === k) || {label: k}).label;
+  // A check speaks for the model that was in use when it ran. Once another one
+  // is in use, its suggestion is stale: show the scores, suggest nothing.
+  const checkedWith = res.current ?? res.reference;
+  if (checkedWith !== b.current) {
+    $("benchSay").textContent = `Checked while ${label(checkedWith)} was in use. Check again to compare ` +
+      `with the model you use now.`;
+    return;
+  }
   if (res.recommended === null || res.recommended === undefined && res.current_scored === false) {
     $("benchSay").textContent = `The model in use was trained on these sentences, so it isn't scored here; ` +
       `its own cross-check (below) is its score. Best of the others: ${label(res.best)}.`;

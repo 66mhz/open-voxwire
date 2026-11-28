@@ -263,3 +263,23 @@ def test_a_run_that_is_not_clearly_better_keeps_the_model_you_have(rig, monkeypa
     assert json.loads((prof.dir / remote.LAST_RUN).read_text())["verdict"] == "unclear"
     assert any("kept the model you have" in line for line in lines)
     assert not list(prof.dir.glob(".incoming-*"))
+
+
+def test_a_failed_install_puts_back_both_the_model_and_its_report(rig, monkeypatch):
+    prof, host, _ = rig
+    (prof.dir / "model-mlx").mkdir()
+    (prof.dir / "model-mlx" / "model.safetensors").write_text("the model in use")
+    (prof.dir / "report.json").write_text('{"verdict": "better", "tuned_wer": 0.05}')
+    real_replace = remote.os.replace
+
+    def replace(src, dst):
+        if str(src).endswith(".report.json.new"):
+            raise OSError("No space left on device")
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(remote.os, "replace", replace)
+    with pytest.raises(remote.RemoteError, match="installing the model failed: No space left"):
+        remote.run(prof, host)
+    assert (prof.dir / "model-mlx" / "model.safetensors").read_text() == "the model in use"
+    assert json.loads((prof.dir / "report.json").read_text())["tuned_wer"] == 0.05
+    assert sorted(p.name for p in prof.dir.iterdir() if p.name.startswith(".")) == []
