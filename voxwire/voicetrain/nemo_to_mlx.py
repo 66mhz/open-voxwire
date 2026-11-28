@@ -184,7 +184,12 @@ def write_mlx_dir(out_dir: str | Path, config: dict, weights: Mapping[str, np.nd
             old = out_dir.with_name(f".{out_dir.name}-old")
             shutil.rmtree(old, ignore_errors=True)
             out_dir.rename(old)
-        stage.rename(out_dir)
+        try:
+            stage.rename(out_dir)
+        except BaseException:
+            if old is not None and not out_dir.exists():
+                old.rename(out_dir)            # the previous model goes back where it was
+            raise
         if old is not None:
             shutil.rmtree(old, ignore_errors=True)
     except BaseException:

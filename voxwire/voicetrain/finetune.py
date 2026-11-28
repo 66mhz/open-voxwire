@@ -291,8 +291,10 @@ def spell_numbers(text: str) -> str:
     text = re.sub(r"\b(\d+)\.(\d+)\b", lambda m: f"{num(m.group(1))} point "
                   + " ".join(_ONES[int(d)] for d in m.group(2)), text)
     text = re.sub(r"\b(\d+)(st|nd|rd|th)\b", lambda m: _ordinal_words(int(m.group(1))), text)
-    text = re.sub(r"\b(" + "|".join(m.title() for m in _MONTHS) + r")\s+(\d{1,2})\b",
-                  lambda m: f"{m.group(1)} {_ordinal_words(int(m.group(2)))}", text)  # "March 21": twenty-first
+    # "March 21" and "march 21" alike: twenty-first. Case must not change the
+    # words scored, nor the fold a sentence lands in.
+    text = re.sub(r"\b(" + "|".join(_MONTHS) + r")\s+(\d{1,2})\b",
+                  lambda m: f"{m.group(1)} {_ordinal_words(int(m.group(2)))}", text, flags=re.IGNORECASE)
     text = re.sub(r"(\d)\s*%", r"\1 percent", text)
     return re.sub(r"\b\d[\d,]*\b", lambda m: num(m.group(0)), text)
 

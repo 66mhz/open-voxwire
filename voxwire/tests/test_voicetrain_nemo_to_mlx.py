@@ -167,3 +167,22 @@ def test_cli_reports_a_missing_or_bogus_checkpoint(tmp_path, capsys):
     assert n2m.main([str(bogus), str(tmp_path / "out")]) == 1
     assert "no model_config.yaml inside" in capsys.readouterr().err
     assert not (tmp_path / "out").exists()
+
+
+def test_a_failed_swap_puts_the_previous_model_back(tmp_path, monkeypatch):
+    pytest.importorskip("safetensors")
+    out = tmp_path / "model-mlx"
+    out.mkdir()
+    (out / "model.safetensors").write_text("the model in use")
+    real_rename = type(out).rename
+
+    def rename(self, target):
+        if self.name.startswith(".model-mlx-") and not self.name.endswith("-old"):
+            raise OSError("disk trouble")              # the staged model can't move into place
+        return real_rename(self, target)
+
+    monkeypatch.setattr(type(out), "rename", rename)
+    with pytest.raises(OSError, match="disk trouble"):
+        n2m.write_mlx_dir(out, _config(), n2m.convert_state_dict(_state()))
+    assert (out / "model.safetensors").read_text() == "the model in use"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["model-mlx"]

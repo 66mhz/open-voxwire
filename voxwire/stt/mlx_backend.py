@@ -97,14 +97,17 @@ class MlxBackend(SttBackend):
         # request + the dictation worker) don't each load a multi-GB model.
         from parakeet_mlx import from_pretrained
         load_s = 0.0
-        if spec.repo not in self._parakeet_cache:
-            with self._load_lock:
-                if spec.repo not in self._parakeet_cache:
-                    t0 = time.time()
-                    self._parakeet_cache[spec.repo] = from_pretrained(spec.repo)
-                    load_s = time.time() - t0
+        # Look up (or load) under the lock and keep a reference: a forget() from
+        # another thread can then drop the cache entry without pulling the model
+        # out from under this transcription.
+        with self._load_lock:
+            model = self._parakeet_cache.get(spec.repo)
+            if model is None:
+                t0 = time.time()
+                model = self._parakeet_cache[spec.repo] = from_pretrained(spec.repo)
+                load_s = time.time() - t0
         t0 = time.time()
-        result = self._parakeet_cache[spec.repo].transcribe(str(wav_path))
+        result = model.transcribe(str(wav_path))
         infer_s = time.time() - t0
         # NB: an empty AlignedResult has text == "" (falsy), so test for the
         # attribute — a plain `getattr(...) or ...` would fall through to the

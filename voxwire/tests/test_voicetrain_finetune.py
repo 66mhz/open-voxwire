@@ -405,3 +405,10 @@ def test_fast_tdt_loss_matches_the_reference_and_path_enumeration():
     for b, (t_b, u_b) in enumerate(zip(act_lens.tolist(), label_lens.tolist())):
         ref = _brute_force_tdt(lp[b], dp[b], labels[b, :u_b].tolist(), t_b, V, durations)
         assert nll[b].item() == pytest.approx(-ref.item(), abs=1e-4)
+
+
+def test_a_month_date_scores_the_same_in_any_case_and_lands_in_one_fold():
+    assert ft.words("march 21") == ft.words("March 21") == ft.words("MARCH 21") == ["march", "twenty", "first"]
+    a = ft.Clip("a", Path("a.wav"), "Ship it by March 21.", "train", 2.0)
+    b = ft.Clip("b", Path("b.wav"), "ship it by march 21", "train", 2.0)
+    assert ft.fold_assignments([a, b], 5)["a"] == ft.fold_assignments([a, b], 5)["b"]

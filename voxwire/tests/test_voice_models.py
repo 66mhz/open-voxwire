@@ -99,3 +99,22 @@ def test_weights_replaced_on_disk_are_reloaded_however_they_were_replaced(tmp_pa
     b._drop_if_changed(repo)
     assert repo not in b._parakeet_cache
     b._drop_if_changed("mlx-community/some-model")  # a hub id has no files to watch
+
+
+def test_a_transcription_keeps_its_model_when_another_thread_drops_it(monkeypatch):
+    import sys
+    import types
+
+    from stt.base import ModelSpec
+    from stt.mlx_backend import MlxBackend
+    b = MlxBackend()
+
+    class Model:
+        def transcribe(self, path):
+            b.forget("/m")                     # another thread sees new files mid-call
+            return types.SimpleNamespace(text="heard")
+
+    monkeypatch.setitem(sys.modules, "parakeet_mlx", types.SimpleNamespace(from_pretrained=lambda repo: Model()))
+    spec = ModelSpec("k", "mlx", "parakeet", "/m", "m", 1.0)
+    assert b.transcribe("clip.wav", spec).text == "heard"
+    assert b.transcribe("clip.wav", spec).text == "heard"   # dropped, so loaded again
