@@ -1119,7 +1119,7 @@ def train_bench_start(req: TrainProfileReq) -> dict:
             return JSONResponse({"error": "a check is already running"}, status_code=409)
         _bench.update(state="running", done=0, total=len(models) * len(prof.entries()),
                       model=models[0], error="")
-    labels = {k: s.label for k, s in stt.MODELS.items()}
+    labels = {k: s.label for k, s in stt.models_snapshot().items()}
 
     def work() -> None:
         try:
@@ -1165,7 +1165,7 @@ def train_run_status(profile: str = voicedata.DEFAULT_PROFILE) -> dict:
     # The trained model's row in the model list, once its folder is in place.
     stt.refresh_voice_models(voicedata.DATA_DIR)
     folder = stt.models.model_path(prof.dir)
-    model_key = next((k for k, spec in stt.MODELS.items() if spec.repo == folder), None)
+    model_key = next((k for k, spec in stt.models_snapshot().items() if spec.repo == folder), None)
     return {**job, "configured": host is not None, "config_error": problem,
             "host": host.host if host else None, "last_report": report,
             "model": model_key, "current": _dict["model"]}
