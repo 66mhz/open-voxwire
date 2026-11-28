@@ -54,9 +54,14 @@ if [ "$mode" = tree ]; then
   # mention the patterns/terms and would self-flag). Exclusions are by PATH only
   # (grep --exclude-dir / --exclude, then an exact match on the file-name field
   # below) — never by line content, so a real hit on a line that merely mentions
-  # e.g. "recordings/" is still reported.
+  # e.g. "recordings/" is still reported. voice-data/ is skipped like
+  # recordings/: it is git-ignored, and it is where a user's own recordings and
+  # their training machine's name (train-host.json) are meant to live. The
+  # --history mode still reads every committed blob, so a force-added file there
+  # is caught before anything is published.
   raw="$(grep -rInE --exclude-dir=.venv --exclude-dir=.git --exclude-dir=.pytest_cache \
           --exclude-dir=__pycache__ --exclude-dir=node_modules --exclude-dir=recordings \
+          --exclude-dir=voice-data \
           --exclude-dir=dist --exclude-dir=build --exclude='*.wav' \
           -e "$patterns" . 2>"$errf")"
   rc=$?

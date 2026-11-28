@@ -95,7 +95,8 @@ def test_skips_excluded_paths(tmp_path):
 
 
 @pytest.mark.parametrize("rel", ["recordings/take1.txt", "build/lib/x.txt", "dist/x.txt",
-                                 "sub/node_modules/pkg/x.txt"])
+                                 "sub/node_modules/pkg/x.txt",
+                                 "voxwire/voice-data/train-host.json"])
 def test_skips_excluded_dirs(tmp_path, rel):
     res = _run(tmp_path, f"host {_ip(10, 42, 0, 8)}", rel=rel)
     assert res.returncode == 0, res.stdout + res.stderr

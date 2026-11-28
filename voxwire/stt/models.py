@@ -6,6 +6,9 @@ runtime → add an `SttBackend`. Never name a model or a repo anywhere else.
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from .base import ModelSpec
 
 MODELS: dict[str, ModelSpec] = {
@@ -47,6 +50,51 @@ MODELS: dict[str, ModelSpec] = {
         "Systran/faster-whisper-large-v3",
         "Whisper large-v3 (faster-whisper) — most accurate", 3.1),
 }
+
+# Training bases for voice training (`voicetrain.finetune`): the original NeMo
+# checkpoint each MLX model above was converted from. Keyed like MODELS, so a
+# voice trained on "parakeet-v2" replaces what the "parakeet-v2" row runs.
+TRAIN_BASES: dict[str, str] = {
+    "parakeet-v2": "nvidia/parakeet-tdt-0.6b-v2",
+}
+
+
+def voice_models(data_dir: Path) -> dict[str, ModelSpec]:
+    """Models trained on your voice (docs/voice-training.md): one row per profile
+    under `data_dir` that has a converted `model-mlx/`. The repo is that folder's
+    absolute path (parakeet-mlx loads a local folder from an absolute path); the
+    label carries the held-out error rates from the profile's report.json."""
+    out: dict[str, ModelSpec] = {}
+    if not data_dir.is_dir():
+        return out
+    for prof in sorted(p for p in data_dir.iterdir() if p.is_dir()):
+        model = prof / "model-mlx"
+        if not (model / "config.json").exists() or not (model / "model.safetensors").exists():
+            continue
+        report = {}
+        try:
+            report = json.loads((prof / "report.json").read_text())
+        except (OSError, ValueError):
+            pass
+        base = report.get("base_key", "parakeet-v2")
+        if base not in TRAIN_BASES:
+            continue
+        key = f"{base}-voice" + ("" if prof.name == "default" else f"-{prof.name}")
+        score = ""
+        if isinstance(report.get("base_wer"), (int, float)) and isinstance(report.get("tuned_wer"), (int, float)):
+            score = f": {100 * report['base_wer']:.1f}% → {100 * report['tuned_wer']:.1f}% word errors"
+            # `verdict` says whether the gain is more than luck on the clips it
+            # was scored on; older reports only have `improved`.
+            if report["tuned_wer"] >= report["base_wer"] or report.get("verdict") == "worse":
+                score += ", no better than the base"
+            elif report.get("verdict") == "unclear":
+                score += ", not a clear gain yet"
+            elif "verdict" not in report and not report.get("improved"):
+                score += ", no better than the base"
+        who = "your voice" if prof.name == "default" else f"voice “{prof.name}”"
+        out[key] = ModelSpec(key, "mlx", "parakeet", str(model.resolve()),
+                             f"Parakeet TDT 0.6B v2, trained on {who}{score}", 2.4)
+    return out
 
 # Preferred default model, best first. `default_model()` returns the first whose
 # backend is available here — so a Mac lands on Parakeet, everyone else on the

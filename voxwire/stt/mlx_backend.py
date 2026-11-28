@@ -16,11 +16,27 @@ from pathlib import Path
 from .base import ModelSpec, SttBackend, Transcript, register
 
 
+def _stamp(repo: str):
+    """Which files a local model folder holds right now: (inode, size, mtime) of
+    each file in it. None for a Hugging Face repo id. A model trained on your
+    voice is replaced in place, by Train now, the command line or a copy by
+    hand; a different stamp means the loaded weights are stale."""
+    p = Path(repo)
+    if not p.is_absolute():
+        return None
+    try:
+        return tuple(sorted((f.name, f.stat().st_ino, f.stat().st_size, f.stat().st_mtime_ns)
+                            for f in p.iterdir() if f.is_file()))
+    except OSError:
+        return None
+
+
 class MlxBackend(SttBackend):
     name = "mlx"
 
     def __init__(self) -> None:
         self._parakeet_cache: dict[str, object] = {}
+        self._stamps: dict[str, object] = {}       # repo -> _stamp() when it was loaded
         self._load_lock = threading.Lock()
 
     def is_available(self) -> bool:
@@ -45,7 +61,27 @@ class MlxBackend(SttBackend):
         except Exception:
             return False
 
+    def forget(self, repo: str) -> None:
+        with self._load_lock:
+            self._parakeet_cache.pop(repo, None)
+        # mlx-whisper keeps the last model it loaded, keyed by the same string.
+        try:
+            from mlx_whisper.transcribe import ModelHolder
+        except Exception:
+            return
+        if getattr(ModelHolder, "model_path", None) == repo:
+            ModelHolder.model = None
+            ModelHolder.model_path = None
+
+    def _drop_if_changed(self, repo: str) -> None:
+        stamp = _stamp(repo)
+        if stamp is not None and repo in self._stamps and self._stamps[repo] != stamp:
+            self.forget(repo)
+        if stamp is not None:
+            self._stamps[repo] = stamp
+
     def transcribe(self, wav_path: Path, spec: ModelSpec) -> Transcript:
+        self._drop_if_changed(spec.repo)
         if spec.engine == "whisper":
             import mlx_whisper
             import soundfile as sf

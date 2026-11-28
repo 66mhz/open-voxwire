@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "voxwire"
-version = "0.1.0"
+version = "0.2.0"
 description = "Throat-mic-native, local-first voice agent: speech → on-device STT → a tool-capable agent."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -43,6 +43,11 @@ mlx = ["mlx-whisper", "parakeet-mlx", "mlx-lm"]
 tray = ["pystray", "pillow"]
 # macOS-native menubar app.
 macos = ["rumps", "pystray", "pillow"]
+# Voice training, on the GPU machine only (docs/voice-training.md): fine-tune
+# Parakeet on your voice with NeMo, then convert it for the Mac app. Heavy
+# (torch + NeMo, several GB) and never needed to run Voxwire itself.
+# NeMo 3 is untested, hence the cap.
+train = ["nemo_toolkit[asr]>=2.6,<3", "safetensors", "pyyaml"]
 # Dev + CI tooling.
 dev = ["pytest>=8", "ruff>=0.6", "pillow"]   # pillow: the docs-image tests
 
@@ -60,7 +65,7 @@ py-modules = ["faithful", "gateway", "server", "menubar", "tray", "tiers", "fusi
 
 [tool.setuptools.packages.find]
 where = ["voxwire"]
-include = ["integrations*", "stt*", "osplatform*"]
+include = ["integrations*", "stt*", "osplatform*", "voicetrain*"]
 
 [tool.ruff]
 line-length = 100

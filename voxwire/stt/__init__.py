@@ -39,11 +39,33 @@ def _discover_backends() -> None:
 _discover_backends()
 
 __all__ = [
-    "MODELS", "ModelSpec", "Transcript", "SttBackend",
+    "MODELS", "ModelSpec", "Transcript", "SttBackend", "refresh_voice_models", "forget_loaded",
     "register", "unregister", "registered", "get_backend",
     "available_backends", "available_models", "backend_for",
-    "model_available", "default_model", "transcribe",
+    "model_available", "model_on_disk", "repo_on_disk", "default_model", "transcribe",
 ]
+
+HF_HUB = Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def repo_on_disk(repo: str) -> bool:
+    """Is this model already downloaded (so using it fetches nothing)? `repo` is a
+    Hugging Face repo id, or an absolute path for a model trained on your voice."""
+    if Path(repo).is_absolute():
+        return (Path(repo) / "config.json").exists()
+    d = HF_HUB / ("models--" + repo.replace("/", "--"))
+    if not d.exists():
+        return False
+    blobs = d / "blobs"
+    if blobs.exists() and list(blobs.glob("*.incomplete")):
+        return False
+    snaps = d / "snapshots"
+    return snaps.exists() and any(snaps.iterdir())
+
+
+def model_on_disk(model_key: str) -> bool:
+    spec = MODELS.get(model_key)
+    return bool(spec and repo_on_disk(spec.repo))
 
 
 def _safe_available(backend: SttBackend) -> bool:
@@ -67,6 +89,27 @@ def _safe_supports(backend: SttBackend, spec: ModelSpec) -> bool:
 def available_backends() -> list[str]:
     """Names of backends that can run on this machine right now."""
     return [b.name for b in registered() if _safe_available(b)]
+
+
+def refresh_voice_models(data_dir) -> list[str]:
+    """Add the models trained on your voice under `data_dir` to MODELS (and drop
+    ones whose folder is gone). Returns their keys. Cheap: one directory scan."""
+    from .models import voice_models
+    found = voice_models(Path(data_dir))
+    for key in [k for k, s in MODELS.items() if "-voice" in k and k not in found]:
+        del MODELS[key]
+    MODELS.update(found)
+    return list(found)
+
+
+def forget_loaded(repo: str) -> None:
+    """Tell every backend to drop what it loaded from `repo` (a model folder that
+    was just replaced on disk), so the next transcribe uses the new weights."""
+    for b in registered():
+        try:
+            b.forget(repo)
+        except Exception:
+            pass
 
 
 def backend_for(model_key: str) -> SttBackend | None:
