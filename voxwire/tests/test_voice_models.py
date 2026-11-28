@@ -167,3 +167,30 @@ def test_the_scores_come_from_inside_the_model_version_when_they_are_there(tmp_p
     assert "15.0% → 6.0%" in voice_models(tmp_path)["parakeet-v2-voice"].label
     (tmp_path / "default" / "report.json").unlink()                                         # link never made
     assert "15.0% → 6.0%" in voice_models(tmp_path)["parakeet-v2-voice"].label
+
+
+def _whisper(root, name, report=None, weights="weights.safetensors"):
+    d = root / name / "whisper-large-v3" / "model-mlx"
+    d.mkdir(parents=True)
+    (d / "config.json").write_text("{}")
+    (d / weights).write_bytes(b"\0")
+    if report is not None:
+        (root / name / "whisper-large-v3" / "report.json").write_text(json.dumps(report))
+    return d
+
+
+def test_a_trained_whisper_is_its_own_row_beside_parakeet(tmp_path):
+    p = _model(tmp_path, "default", {"base_wer": 0.15, "tuned_wer": 0.07, "verdict": "better"})
+    w = _whisper(tmp_path, "default", {"base_key": "whisper-large-v3", "base_wer": 0.13,
+                                       "tuned_wer": 0.06, "verdict": "better"})
+    rows = voice_models(tmp_path)
+    assert rows["parakeet-v2-voice"].repo == str(p.resolve())
+    spec = rows["whisper-large-v3-voice"]
+    assert (spec.backend, spec.engine, spec.repo) == ("mlx", "whisper", str(w.resolve()))
+    assert spec.label == "Whisper large-v3, trained on your voice: 13.0% → 6.0% word errors"
+
+
+def test_a_whisper_folder_without_its_weights_or_with_another_base_report_is_ignored(tmp_path):
+    _whisper(tmp_path, "default", weights="model.safetensors")              # parakeet's file name
+    _whisper(tmp_path, "sam", {"base_key": "parakeet-v2", "base_wer": 0.1, "tuned_wer": 0.05})
+    assert voice_models(tmp_path) == {}

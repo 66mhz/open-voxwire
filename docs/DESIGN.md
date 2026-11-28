@@ -189,6 +189,9 @@ own recordings, and a change is recommended only when it beats chance.
 - **Training** (`voicetrain/finetune.py`, on a CUDA machine). LoRA updates on
   Parakeet's encoder, folded back into the weights and converted to MLX
   (`voicetrain/nemo_to_mlx.py`), so the result is an ordinary model row.
+  Whisper large-v3 goes through the same steps with Hugging Face transformers
+  (`voicetrain/whisper_train.py`, `voicetrain/hf_whisper_to_mlx.py`) into its
+  own folder beside the Parakeet model.
 - **A cross-check instead of a held-out handful.** With minutes of speech, a
   10% test split is a few dozen words. The trainer scores every clip with a
   model trained on the other four fifths (5 folds), compares before and after
@@ -270,8 +273,8 @@ and there is one source of truth for the core.
 - Server-authoritative settings that the menubar and web UI both reflect, and an
   always-on macOS LaunchAgent.
 - **Voice training** (§5): record prompts and keep fixed dictations, check which
-  model hears you best, train LoRA on Parakeet from this machine on your own GPU
-  machine, with a cross-checked verdict on every result.
+  model hears you best, train LoRA on Parakeet or Whisper large-v3 from this
+  machine on your own GPU machine, with a cross-checked verdict on every result.
 
 **In build-out**
 
@@ -279,8 +282,8 @@ and there is one source of truth for the core.
   (`scripts/fusion_eval.py`; protocol in [fusion-eval.md](fusion-eval.md)).
 - Two-separate-device live capture (the `align()` primitive exists).
 - The throat-only enhancement model.
-- Voice training beyond Parakeet: the same loop for Whisper, a one-key "fix the
-  last dictation" from any app, and training on two-channel (throat + air) clips.
+- Voice training: a one-key "fix the last dictation" from any app, Whisper
+  turbo as a third base, and training on two-channel (throat + air) clips.
 - The persona/executor security model, including a per-OS confirm gate that rejects
   synthetic input.
 - Multi-server tool federation.

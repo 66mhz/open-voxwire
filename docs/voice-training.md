@@ -347,7 +347,13 @@ python -m voicetrain.finetune PROFILE_DIR
   --precision auto        bf16-mixed on a GPU that supports it, else 32
   --workers 2             data-loader workers
   --seed 0
+  --lora-decoder          Whisper only: LoRA on the decoder too (off; see below)
+  --no-grad-checkpoint    Whisper only: keep activations (faster; does not fit 12 GB)
 ```
+
+`--base whisper-large-v3` sets its own defaults for `--lr` (3e-4), `--batch-size`
+(4), `--accumulate` (2) and the step count (at least 120); `--method full`,
+`--freeze-layers` and `--train-decoder` are Parakeet's.
 
 ### Smoke test without a GPU
 
@@ -362,6 +368,76 @@ trainer swaps in a plain-PyTorch version of the same loss (checked against
 NeMo's own reference implementation; it leaves out TDT's small auxiliary
 `omega` term). Never train for real on the CPU. Set `CUDA_VISIBLE_DEVICES=` to
 keep a smoke test off a GPU that something else is using.
+
+## Train Whisper large-v3 instead
+
+Parakeet is the default: it is fast (about 0.08 s a sentence on an M-series
+Mac) and trains in about 15 minutes. Whisper large-v3 is the most accurate stock
+model on many voices, so the same loop trains it too. Pick **Whisper large-v3**
+next to **Train now**, or:
+
+```sh
+cd voxwire && .venv/bin/python -m voicetrain.remote --base whisper-large-v3
+# or on the GPU machine itself
+.venv/bin/python -m voicetrain.finetune ~/voxwire-train/<profile> --base whisper-large-v3
+```
+
+Everything you see is the same as for Parakeet: the cross-check, the verdict,
+the report, the Model menu row (**Whisper large-v3, trained on your voice**).
+What differs:
+
+- **The library.** `voicetrain/whisper_train.py` trains the Hugging Face
+  (`transformers`) copy of the model, which the `[train]` extra installs, and
+  `voicetrain/hf_whisper_to_mlx.py` converts it for mlx-whisper. Converting the
+  stock large-v3 this way gives the published MLX model bit for bit (all 1259
+  tensors).
+- **Where it goes.** `voice-data/<profile>/whisper-large-v3/` (`model-mlx/`,
+  `report.json`), beside the Parakeet model, never over it.
+- **What trains.** LoRA (rank 16) on every Linear in the encoder's 32 layers,
+  as for Parakeet; the decoder is Whisper's language model and stays as
+  shipped. Half the training examples carry timestamps and half don't, because
+  dictation on the Mac decodes with timestamps and OpenAI trained Whisper on
+  both forms.
+- **Scoring** runs the way dictation does: one clip at a time, greedy, with
+  timestamps, the language left for the model to detect.
+- **Cost.** Whisper encodes a 30-second window whatever the clip's length, so a
+  step costs the same for every sentence: about 2.2 s for 8 clips on a 12 GB
+  laptop card, 4.3 GB peak with activation checkpointing (without it, batch 4
+  does not fit in 12 GB). A 5-fold run on 45 clips took 22 minutes. On the Mac
+  a sentence takes about 0.57 s, seven times Parakeet. It also needs about 6.5 GB
+  more disk on the GPU machine (the base model and the converted output) and
+  3.1 GB on the Mac.
+
+### What was measured (Whisper)
+
+The same voice, the same 60 sentences and the same split as for Parakeet.
+Settings were chosen on the 45 sentences by 5-fold cross-check (467 words; the
+base made 63 errors), 120 steps each:
+
+| Setting | Word errors |
+|---|---|
+| LoRA, rate 1e-4 | 46 (not a clear gain) |
+| LoRA, rate 3e-4 | 36 (better: 16 sentences better, 5 worse) |
+| LoRA on the decoder too, rate 3e-4 | 42 |
+
+The 15 sentences never used for choosing (162 words), with a model trained on
+the 45 at the chosen setting, scored on the Mac by mlx-whisper:
+
+| | Words wrong | Rate |
+|---|---|---|
+| Whisper large-v3, stock | 17 | 10.5% |
+| Whisper large-v3, trained | 8 | 4.9% |
+| Parakeet, trained (above) | 9 | 5.6% |
+
+5 sentences got better and 1 worse. The trainer's own score on the same 15 was
+18 to 8. On this voice the two trained models are level, and Parakeet is seven
+times faster, so it stays the default; the limits under
+[What was measured](#what-was-measured) apply here too.
+
+The whole profile, cross-checked: at the chosen setting, on all 60 sentences
+(629 words, each scored by a model that did not train on it), 12.9% to 6.0% on
+the trainer, 81 words wrong to 38, a change of 6.8 points with a 95% interval
+of 3.5 to 10.2; 25 sentences better, 5 worse.
 
 ## Read the result
 

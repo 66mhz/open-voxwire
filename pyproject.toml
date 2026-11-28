@@ -47,7 +47,7 @@ macos = ["rumps", "pystray", "pillow"]
 # Parakeet on your voice with NeMo, then convert it for the Mac app. Heavy
 # (torch + NeMo, several GB) and never needed to run Voxwire itself.
 # NeMo 3 is untested, hence the cap.
-train = ["nemo_toolkit[asr]>=2.6,<3", "safetensors", "pyyaml"]
+train = ["nemo_toolkit[asr]>=2.6,<3", "transformers>=4.45", "safetensors", "pyyaml"]
 # Dev + CI tooling.
 dev = ["pytest>=8", "ruff>=0.6", "pillow"]   # pillow: the docs-image tests
 

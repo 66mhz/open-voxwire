@@ -236,9 +236,10 @@ Voxwire is early software.
 - Dual-mic fusion from a 2-channel device, and network PCM input for a capture node (local
   connections only)
 - Optional faithful fixup, with the structural check above
-- Training on your voice: read sentences, an NVIDIA GPU machine fine-tunes Parakeet on them
-  (LoRA, about 6 GB), and the trained model shows up in the Model menu with its measured
-  before and after ([how](docs/voice-training.md)). Measured so far on one speaker only
+- Training on your voice: read sentences, an NVIDIA GPU machine fine-tunes Parakeet or Whisper
+  large-v3 on them (LoRA, under 6 GB of GPU memory), and the trained model shows up in the
+  Model menu with its measured before and after ([how](docs/voice-training.md)). Measured so
+  far on one speaker only
 - The generic plugin gateway, including plugins from outside the repo
 - Menubar and web UIs that stay in sync, and an always-on macOS service
 

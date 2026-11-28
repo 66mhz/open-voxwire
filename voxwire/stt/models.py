@@ -57,7 +57,21 @@ MODELS: dict[str, ModelSpec] = {
 # voice trained on "parakeet-v2" replaces what the "parakeet-v2" row runs.
 TRAIN_BASES: dict[str, str] = {
     "parakeet-v2": "nvidia/parakeet-tdt-0.6b-v2",
+    # The Hugging Face (transformers) copy, which voicetrain.whisper_train
+    # fine-tunes; converted back, it matches the MLX row above bit for bit.
+    "whisper-large-v3": "openai/whisper-large-v3",
 }
+# The base a profile's top-level model-mlx/ and report.json belong to (the
+# first base, from before there was a choice). Every other base keeps its
+# trained model in a subfolder named after it: <profile>/whisper-large-v3/.
+FIRST_TRAIN_BASE = "parakeet-v2"
+
+
+def trained_dir(profile_dir: Path, base: str) -> Path:
+    """Where a profile's model trained from `base` lives (model-mlx/, report.json)."""
+    if base not in TRAIN_BASES:
+        raise ValueError(f"not a training base: {base!r}")
+    return Path(profile_dir) if base == FIRST_TRAIN_BASE else Path(profile_dir) / base
 
 
 def report_path(home: Path) -> Path:
@@ -75,41 +89,57 @@ def model_path(home: Path) -> str:
     return os.path.abspath(Path(home) / "model-mlx")
 
 
+# What a converted model folder must hold before it is offered, per engine:
+# parakeet-mlx reads model.safetensors, mlx-whisper weights.safetensors.
+MLX_WEIGHTS = {"parakeet": "model.safetensors", "whisper": "weights.safetensors"}
+# How a trained row names its base in the menu.
+TRAINED_NAME = {"parakeet-v2": "Parakeet TDT 0.6B v2", "whisper-large-v3": "Whisper large-v3"}
+
+
+def _score(report: dict) -> str:
+    if not (isinstance(report.get("base_wer"), (int, float)) and isinstance(report.get("tuned_wer"), (int, float))):
+        return ""
+    score = f": {100 * report['base_wer']:.1f}% → {100 * report['tuned_wer']:.1f}% word errors"
+    # `verdict` says whether the gain is more than luck on the clips it was
+    # scored on; older reports only have `improved`.
+    if report["tuned_wer"] >= report["base_wer"] or report.get("verdict") == "worse":
+        score += ", no better than the base"
+    elif report.get("verdict") == "unclear":
+        score += ", not a clear gain yet"
+    elif "verdict" not in report and not report.get("improved"):
+        score += ", no better than the base"
+    return score
+
+
 def voice_models(data_dir: Path) -> dict[str, ModelSpec]:
     """Models trained on your voice (docs/voice-training.md): one row per profile
-    under `data_dir` that has a converted `model-mlx/`. The repo is that folder's
-    absolute path (parakeet-mlx loads a local folder from an absolute path); the
-    label carries the held-out error rates from the profile's report.json."""
+    and training base whose converted `model-mlx/` is complete, found where
+    `trained_dir` puts it. The repo is that folder's absolute path (both MLX
+    engines load a local folder from an absolute path); the label carries the
+    before/after word error rates from the report.json beside it. Keys are
+    "<base>-voice", plus "-<profile>" for a profile other than "default"."""
     out: dict[str, ModelSpec] = {}
     if not data_dir.is_dir():
         return out
     for prof in sorted(p for p in data_dir.iterdir() if p.is_dir()):
-        model = prof / "model-mlx"
-        if not (model / "config.json").exists() or not (model / "model.safetensors").exists():
-            continue
-        report = {}
-        try:
-            report = json.loads(report_path(prof).read_text())
-        except (OSError, ValueError):
-            pass
-        base = report.get("base_key", "parakeet-v2")
-        if base not in TRAIN_BASES:
-            continue
-        key = f"{base}-voice" + ("" if prof.name == "default" else f"-{prof.name}")
-        score = ""
-        if isinstance(report.get("base_wer"), (int, float)) and isinstance(report.get("tuned_wer"), (int, float)):
-            score = f": {100 * report['base_wer']:.1f}% → {100 * report['tuned_wer']:.1f}% word errors"
-            # `verdict` says whether the gain is more than luck on the clips it
-            # was scored on; older reports only have `improved`.
-            if report["tuned_wer"] >= report["base_wer"] or report.get("verdict") == "worse":
-                score += ", no better than the base"
-            elif report.get("verdict") == "unclear":
-                score += ", not a clear gain yet"
-            elif "verdict" not in report and not report.get("improved"):
-                score += ", no better than the base"
-        who = "your voice" if prof.name == "default" else f"voice “{prof.name}”"
-        out[key] = ModelSpec(key, "mlx", "parakeet", model_path(prof),
-                             f"Parakeet TDT 0.6B v2, trained on {who}{score}", 2.4)
+        for base in TRAIN_BASES:
+            home = trained_dir(prof, base)
+            model = home / "model-mlx"
+            engine = MODELS[base].engine
+            if not (model / "config.json").exists() or not (model / MLX_WEIGHTS[engine]).exists():
+                continue
+            report = {}
+            try:
+                report = json.loads(report_path(home).read_text())
+            except (OSError, ValueError):
+                pass
+            if not isinstance(report, dict) or report.get("base_key", base) != base:
+                continue
+            key = f"{base}-voice" + ("" if prof.name == "default" else f"-{prof.name}")
+            who = "your voice" if prof.name == "default" else f"voice “{prof.name}”"
+            out[key] = ModelSpec(key, "mlx", engine, model_path(home),
+                                 f"{TRAINED_NAME.get(base, base)}, trained on {who}{_score(report)}",
+                                 MODELS[base].approx_gb)
     return out
 
 # Preferred default model, best first. `default_model()` returns the first whose

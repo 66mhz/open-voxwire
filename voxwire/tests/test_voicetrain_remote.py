@@ -33,10 +33,15 @@ test -f voicetrain/finetune.py && test -f stt/models.py || { echo "trainer code 
 test -f "$prof/manifest.jsonl" || { echo "no manifest"; exit 4; }
 if [ "$5" = "--fail" ]; then echo "CUDA out of memory"; exit 1; fi
 echo "[voicetrain] trained on $(ls "$prof/clips" | wc -l | tr -d ' ') clips $5"
-mkdir -p "$prof/model-mlx"
-echo '{}' > "$prof/model-mlx/config.json"
-printf weights > "$prof/model-mlx/model.safetensors"
-echo '{"base_wer": 0.2, "tuned_wer": 0.1, "verdict": "better"}' > "$prof/report.json"
+out="$prof"; weights=model.safetensors; prev=""
+for a in "$@"; do
+  if [ "$prev" = "--base" ]; then out="$prof/$a"; weights=weights.safetensors; echo "[voicetrain] base $a"; fi
+  prev="$a"
+done
+mkdir -p "$out/model-mlx"
+echo '{}' > "$out/model-mlx/config.json"
+printf weights > "$out/model-mlx/$weights"
+echo '{"base_wer": 0.2, "tuned_wer": 0.1, "verdict": "better"}' > "$out/report.json"
 """
 
 
@@ -181,7 +186,7 @@ def test_a_job_reports_progress_and_refuses_a_second_run(rig):
     prof, host, _ = rig
     release, done = [], []
 
-    def runner(profile, h, args, on_line, on_stage):
+    def runner(profile, h, args, on_line, on_stage, base=None):
         on_stage("train")
         on_line("[NeMo I] a library's own chatter")
         on_line("[voicetrain] step 1/3")
@@ -425,3 +430,29 @@ def test_a_renewal_touches_only_a_lock_this_run_still_owns(tmp_path):
     (lock / "owner").write_text("abc123\n")
     subprocess.run(["sh", "-c", renew])
     assert lock.stat().st_mtime > old + 60                   # ours: renewed
+
+
+def test_a_whisper_run_goes_into_its_own_folder_beside_parakeet(rig):
+    prof, host, _ = rig
+    (prof.dir / "model-mlx").mkdir()
+    (prof.dir / "model-mlx" / "model.safetensors").write_text("the parakeet model")
+    lines = []
+    report = remote.run(prof, host, ["--steps"], on_line=lines.append, base="whisper-large-v3")
+    assert report["verdict"] == "better" and "[voicetrain] base whisper-large-v3" in lines
+    home = prof.dir / "whisper-large-v3"
+    assert (home / "model-mlx" / "weights.safetensors").read_text() == "weights"
+    assert json.loads((home / "report.json").read_text())["tuned_wer"] == 0.1
+    assert (prof.dir / "model-mlx" / "model.safetensors").read_text() == "the parakeet model"
+    assert not (prof.dir / "report.json").exists()
+
+
+@pytest.mark.parametrize("base, args, why", [
+    ("whisper-tiny", [], "not a model voice training knows"),
+    ("parakeet-v2", ["--base", "whisper-large-v3"], "name the model to train with base"),
+    ("parakeet-v2", ["--base=whisper-large-v3"], "name the model to train with base"),
+])
+def test_a_base_is_checked_before_anything_is_sent(rig, base, args, why):
+    prof, host, home = rig
+    with pytest.raises(remote.RemoteError, match=why):
+        remote.run(prof, host, args, base=base)
+    assert not (home / "vt" / "profiles").exists()

@@ -50,6 +50,7 @@ import fusion      # dual-mic (throat + air) fusion DSP — pure, no I/O
 import gateway     # generic transcript → integration router (pure-python, no heavy deps)
 import osplatform  # runtime-selected OS layer: clipboard/paste/perms/confirm (mac/win/linux)
 import stt         # pluggable STT backends (MLX on Apple Silicon, faster-whisper elsewhere)
+from stt import models as stt_models
 import tiers       # the ONE LLM model tier table (fast | heavy | cloud) — rule 5
 from voicetrain import bench as voicebench    # which model hears you best, on your own takes
 from voicetrain import dataset as voicedata   # voice-training prompts + recorded clips
@@ -932,6 +933,10 @@ class TrainProfileReq(BaseModel):
     profile: str = voicedata.DEFAULT_PROFILE
 
 
+class TrainRunReq(TrainProfileReq):
+    base: str = stt_models.FIRST_TRAIN_BASE        # which model to train (stt.models.TRAIN_BASES)
+
+
 @app.get("/train", response_class=HTMLResponse)
 def train_page() -> str:
     return (HERE / "train.html").read_text()
@@ -1144,35 +1149,46 @@ def _train_host() -> tuple[voiceremote.Host | None, str]:
         return None, str(e)
 
 
+def _train_bases() -> list[dict]:
+    return [{"key": k, "label": stt_models.TRAINED_NAME.get(k, k)} for k in stt_models.TRAIN_BASES]
+
+
 @app.get("/api/train/run")
-def train_run_status(profile: str = voicedata.DEFAULT_PROFILE) -> dict:
-    """Is a training machine set, is a run going, and the last report."""
+def train_run_status(profile: str = voicedata.DEFAULT_PROFILE,
+                     base: str = stt_models.FIRST_TRAIN_BASE) -> dict:
+    """Is a training machine set, is a run going, and the last report for this
+    profile and base (the model being trained)."""
     prof = _voice_profile(profile)
     if isinstance(prof, JSONResponse):
         return prof
+    if base not in stt_models.TRAIN_BASES:
+        return JSONResponse({"error": f"unknown base {base!r}"}, status_code=400)
+    home = stt_models.trained_dir(prof.dir, base)
     host, problem = _train_host()
     report = None
     try:
-        report = json.loads(stt.models.report_path(prof.dir).read_text(encoding="utf-8"))
+        report = json.loads(stt_models.report_path(home).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pass
     job = _train_job.status()
-    if job["profile"] != prof.name:
-        # The run belongs to another profile: say a run is going (one at a
-        # time), but never show its log, error or scores as this profile's.
+    running_base = job["base"] if job["state"] == "running" and job["profile"] == prof.name else None
+    if job["profile"] != prof.name or job["base"] != base:
+        # The run is another profile's, or another model's: say a run is going
+        # (one at a time), but never show its log, error or scores as this one's.
         job = {**job, "state": "running" if job["state"] == "running" else "idle",
                "report": None, "error": "", "lines": [], "progress": []}
     # The trained model's row in the model list, once its folder is in place.
     stt.refresh_voice_models(voicedata.DATA_DIR)
-    folder = stt.models.model_path(prof.dir)
+    folder = stt_models.model_path(home)
     model_key = next((k for k, spec in stt.models_snapshot().items() if spec.repo == folder), None)
     return {**job, "configured": host is not None, "config_error": problem,
             "host": host.host if host else None, "last_report": report,
-            "model": model_key, "current": _dict["model"]}
+            "model": model_key, "current": _dict["model"],
+            "bases": _train_bases(), "running_base": running_base}
 
 
 @app.post("/api/train/run")
-def train_run(req: TrainProfileReq) -> dict:
+def train_run(req: TrainRunReq) -> dict:
     """Send the profile to the configured GPU machine, train there, and install
     the model it returns. The machine comes from local configuration only
     (voicetrain/remote.py); a request can't name one."""
@@ -1183,15 +1199,19 @@ def train_run(req: TrainProfileReq) -> dict:
     if host is None:
         return JSONResponse({"error": problem or "no training machine is set (VOXWIRE_TRAIN_HOST)"},
                             status_code=409)
+    if req.base not in stt_models.TRAIN_BASES:
+        return JSONResponse({"error": f"unknown base {req.base!r}"}, status_code=400)
     if not prof.entries():
         return JSONResponse({"error": "nothing recorded yet"}, status_code=409)
+    folder = stt_models.trained_dir(prof.dir, req.base) / "model-mlx"
+
     def installed(report: dict) -> None:
         # The new weights went into the same folder: drop the old ones if a
         # backend has them loaded, then rescan.
-        stt.forget_loaded(stt.models.model_path(prof.dir))
+        stt.forget_loaded(stt_models.model_path(folder.parent))
         stt.refresh_voice_models(voicedata.DATA_DIR)
 
-    started = _train_job.start(prof, host, on_done=installed)
+    started = _train_job.start(prof, host, on_done=installed, base=req.base)
     if not started:
         return JSONResponse({"error": "a training run is already going"}, status_code=409)
     return _train_job.status()

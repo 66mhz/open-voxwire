@@ -255,14 +255,14 @@ def test_a_run_trains_installs_and_lists_the_new_model(isolated, no_host, monkey
     _record(isolated, 2)
     seen = {}
 
-    def fake_run(profile, host, trainer_args=None, on_line=None, on_stage=None):
+    def fake_run(profile, host, trainer_args=None, on_line=None, on_stage=None, base=None):
         seen.update(profile=profile.name, host=host.host)
         on_stage("train")
         on_line("[voicetrain] step 1/1")
         (profile.dir / "report.json").write_text('{"base_wer": 0.2, "tuned_wer": 0.1, "verdict": "better"}')
         return {"base_wer": 0.2, "tuned_wer": 0.1, "verdict": "better"}
 
-    def fake_run_with_model(profile, host, trainer_args=None, on_line=None, on_stage=None):
+    def fake_run_with_model(profile, host, trainer_args=None, on_line=None, on_stage=None, base=None):
         model = profile.dir / "model-mlx"
         model.mkdir()
         (model / "config.json").write_text("{}")
@@ -293,7 +293,7 @@ def test_a_run_belongs_to_its_profile_and_a_retrained_model_is_reloaded(isolated
     gate, forgot = threading.Event(), []
     monkeypatch.setattr(server.stt, "forget_loaded", forgot.append)
 
-    def slow_run(profile, host, trainer_args=None, on_line=None, on_stage=None):
+    def slow_run(profile, host, trainer_args=None, on_line=None, on_stage=None, base=None):
         on_line("[voicetrain] fold 1/5: step 1/120")
         gate.wait(5)
         return {"base_wer": 0.2, "tuned_wer": 0.1, "verdict": "better"}
@@ -311,3 +311,45 @@ def test_a_run_belongs_to_its_profile_and_a_retrained_model_is_reloaded(isolated
     assert (other["state"], other["report"], other["error"]) == ("idle", None, "")
     # the model folder was replaced in place: whatever was loaded from it is dropped
     assert forgot == [str((vd.Profile("default").dir / "model-mlx").resolve())]
+
+
+def test_each_model_has_its_own_run_and_report(isolated, no_host, monkeypatch):
+    import threading
+    monkeypatch.setenv("VOXWIRE_TRAIN_HOST", "gpu-box")
+    _record(isolated, 2)
+    gate, seen = threading.Event(), []
+    home = vd.Profile("default").dir / "whisper-large-v3"
+
+    def whisper_run(profile, host, trainer_args=None, on_line=None, on_stage=None, base=None):
+        seen.append(base)
+        on_line("[voicetrain] fold 1/5: step 1/120")
+        gate.wait(5)
+        (home / "model-mlx").mkdir(parents=True)
+        (home / "model-mlx" / "config.json").write_text("{}")
+        (home / "model-mlx" / "weights.safetensors").write_bytes(b"0")
+        (home / "report.json").write_text('{"base_key": "whisper-large-v3", "base_wer": 0.13, '
+                                          '"tuned_wer": 0.06, "verdict": "better"}')
+        return {"verdict": "better"}
+
+    monkeypatch.setattr(server.voiceremote, "run", whisper_run)
+    assert client.post("/api/train/run", json={"base": "whisper-tiny"}).status_code == 400
+    assert client.get("/api/train/run?base=whisper-tiny").status_code == 400
+    s = client.get("/api/train/run").json()
+    assert [b["key"] for b in s["bases"]] == ["parakeet-v2", "whisper-large-v3"]
+    before = set(server.stt.MODELS)
+    try:
+        assert client.post("/api/train/run", json={"base": "whisper-large-v3"}).status_code == 200
+        _wait(lambda: client.get("/api/train/run?base=whisper-large-v3").json()["progress"])
+        # Parakeet's view: a run is going, on Whisper; not its log
+        p = client.get("/api/train/run").json()
+        assert (p["state"], p["running_base"], p["progress"]) == ("running", "whisper-large-v3", [])
+        gate.set()
+        _wait(lambda: client.get("/api/train/run?base=whisper-large-v3").json()["state"] == "done")
+        w = client.get("/api/train/run?base=whisper-large-v3").json()
+        assert seen == ["whisper-large-v3"] and w["model"] == "whisper-large-v3-voice"
+        assert w["last_report"]["tuned_wer"] == 0.06 and w["running_base"] is None
+        assert client.get("/api/train/run").json()["last_report"] is None      # Parakeet untouched
+    finally:
+        gate.set()
+        for key in set(server.stt.MODELS) - before:
+            del server.stt.MODELS[key]
