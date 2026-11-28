@@ -198,6 +198,7 @@ class VoxwireTray:
             MI(lambda item: self._battery, None, enabled=False),
             Menu.SEPARATOR,
             MI("Open web config…", self._open_web),
+            MI("Train my voice…", self._open_train),
             MI("■ Kill switch", self._kill),
             MI("Quit Voxwire", self._quit),
         )
@@ -266,6 +267,9 @@ class VoxwireTray:
 
     def _open_web(self, icon, item):
         webbrowser.open(BASE)
+
+    def _open_train(self, icon, item):
+        webbrowser.open(BASE + "/train")
 
     def _kill(self, icon, item):
         post("/api/mic/release", {})

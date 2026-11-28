@@ -236,6 +236,9 @@ Voxwire is early software.
 - Dual-mic fusion from a 2-channel device, and network PCM input for a capture node (local
   connections only)
 - Optional faithful fixup, with the structural check above
+- Training on your voice: read sentences, an NVIDIA GPU machine fine-tunes Parakeet on them
+  (LoRA, about 6 GB), and the trained model shows up in the Model menu with its measured
+  before and after ([how](docs/voice-training.md)). Measured so far on one speaker only
 - The generic plugin gateway, including plugins from outside the repo
 - Menubar and web UIs that stay in sync, and an always-on macOS service
 
@@ -323,6 +326,8 @@ Want to build one of these? Most start as a plugin: see [Make it yours](#make-it
   in a browser)
 - [Capture node](docs/capture-node.md): hardware build spec for a throat + air mic streamer
 - [Measuring fusion](docs/fusion-eval.md): test fusion against either mic alone, on your own voice
+- [Train it on your voice](docs/voice-training.md): record, train on a GPU machine, check that it
+  helped, and keep it learning from dictations you fix
 - [Contributing](CONTRIBUTING.md) and [Security](SECURITY.md)
 
 ## License

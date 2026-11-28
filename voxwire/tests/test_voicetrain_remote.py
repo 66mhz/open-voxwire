@@ -1,0 +1,265 @@
+"""Training from this machine (voicetrain/remote.py): the profile goes to the
+configured machine, the trainer runs there, and the model comes back.
+
+No network here. A stand-in `ssh` runs each remote command in a local shell
+whose home folder is a temp dir, and a stand-in Python plays the trainer, so
+the real code path (tar streams, quoting, the swap into the profile) is what
+runs."""
+import json
+import os
+import stat
+import sys
+import time
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+from voicetrain import dataset as vd
+from voicetrain import remote
+
+pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="the stand-in ssh is a POSIX shell script")
+
+FAKE_SSH = """#!/bin/sh
+# Stand-in for ssh: skip the options and the host, run the command here.
+while [ $# -gt 1 ]; do shift; done
+HOME="$FAKE_HOME" exec sh -c "$1"
+"""
+FAKE_PYTHON = """#!/bin/sh
+# Stand-in trainer. Called as: python -u -m voicetrain.finetune <profile> [options]
+prof="$4"
+test -f voicetrain/finetune.py && test -f stt/models.py || { echo "trainer code missing"; exit 3; }
+test -f "$prof/manifest.jsonl" || { echo "no manifest"; exit 4; }
+if [ "$5" = "--fail" ]; then echo "CUDA out of memory"; exit 1; fi
+echo "[voicetrain] trained on $(ls "$prof/clips" | wc -l | tr -d ' ') clips $5"
+mkdir -p "$prof/model-mlx"
+echo '{}' > "$prof/model-mlx/config.json"
+printf weights > "$prof/model-mlx/model.safetensors"
+echo '{"base_wer": 0.2, "tuned_wer": 0.1, "verdict": "better"}' > "$prof/report.json"
+"""
+
+
+def _script(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    """(profile with 3 takes, Host, the stand-in machine's home folder)."""
+    home = tmp_path / "gpu home"                    # a space: quoting must hold
+    home.mkdir()
+    monkeypatch.setenv("FAKE_HOME", str(home))
+    ssh = _script(tmp_path / "bin" / "ssh", FAKE_SSH)
+    _script(home / "vt" / ".venv" / "bin" / "python", FAKE_PYTHON)
+    prof = vd.Profile("me", root=tmp_path / "voice-data")
+    t = np.arange(2 * vd.SAMPLE_RATE) / vd.SAMPLE_RATE
+    wav = tmp_path / "take.wav"
+    sf.write(wav, (0.1 * np.sin(2 * np.pi * 220 * t)).astype(np.float32), vd.SAMPLE_RATE)
+    for _ in range(3):
+        prof.add_clip(prof.next_prompt(), wav)
+    return prof, remote.Host("gpu-box", "vt", ssh=(str(ssh),)), home
+
+
+def test_a_run_sends_trains_and_installs_the_model(rig):
+    prof, host, home = rig
+    (prof.dir / "model-mlx").mkdir()
+    (prof.dir / "model-mlx" / "model.safetensors").write_text("the old model")
+    lines, stages = [], []
+    report = remote.run(prof, host, on_line=lines.append, on_stage=stages.append)
+    assert report == {"base_wer": 0.2, "tuned_wer": 0.1, "verdict": "better", "installed": True}
+    assert stages == ["check", "send", "train", "fetch", "done"]
+    assert "sent 3 clips" in lines and "[voicetrain] trained on 3 clips" in lines
+    assert (prof.dir / "model-mlx" / "model.safetensors").read_text() == "weights"
+    assert json.loads((prof.dir / "report.json").read_text())["verdict"] == "better"
+    assert not list(prof.dir.glob(".incoming-*")) and not (prof.dir / ".model-mlx.old").exists()
+    # on the machine: the trainer's code, the clips, and nothing readable by others
+    there = home / "vt" / "profiles" / "me"
+    assert (home / "vt" / "code" / "voicetrain" / "prompts.txt").is_file()
+    assert len(list((there / "clips").glob("*.wav"))) == 3
+    assert stat.S_IMODE((there / "clips").stat().st_mode) & 0o077 == 0
+    assert stat.S_IMODE(next((there / "clips").iterdir()).stat().st_mode) & 0o077 == 0
+
+
+def test_a_take_removed_here_is_gone_there_on_the_next_run(rig):
+    prof, host, home = rig
+    remote.run(prof, host)
+    prof.remove(next(iter(prof.entries())))
+    remote.run(prof, host)
+    assert len(list((home / "vt" / "profiles" / "me" / "clips").glob("*.wav"))) == 2
+
+
+def test_trainer_options_and_a_wrapper_command_are_passed_through(rig, tmp_path):
+    prof, host, home = rig
+    _script(home / "lock", '#!/bin/sh\necho "locked for $1"\nshift\nexec "$@"\n')
+    wrapped = remote.Host(host.host, host.dir, wrap='"$HOME"/lock voxwire', ssh=host.ssh)
+    lines = []
+    remote.run(prof, wrapped, ["--steps"], on_line=lines.append)
+    assert "locked for voxwire" in lines and "[voicetrain] trained on 3 clips --steps" in lines
+
+
+def test_a_failed_training_run_says_why_and_keeps_the_model_in_use(rig):
+    prof, host, _ = rig
+    (prof.dir / "model-mlx").mkdir()
+    (prof.dir / "model-mlx" / "model.safetensors").write_text("the old model")
+    with pytest.raises(remote.RemoteError, match=r"training failed \(exit 1\): CUDA out of memory"):
+        remote.run(prof, host, ["--fail"])
+    assert (prof.dir / "model-mlx" / "model.safetensors").read_text() == "the old model"
+
+
+def test_a_machine_without_the_trainer_environment_says_how_to_fix_it(rig):
+    prof, host, _ = rig
+    bare = remote.Host(host.host, "elsewhere", ssh=host.ssh)
+    with pytest.raises(remote.RemoteError, match="no Python at elsewhere/.venv/bin/python"):
+        remote.run(prof, bare)
+
+
+def test_an_unreachable_machine_and_an_empty_profile_fail_clearly(rig, tmp_path):
+    prof, host, _ = rig
+    gone = remote.Host(host.host, host.dir, ssh=(str(_script(tmp_path / "bin" / "down",
+                                                          "#!/bin/sh\necho 'Connection refused' >&2\nexit 255\n")),))
+    with pytest.raises(remote.RemoteError, match="reaching the training machine failed: Connection refused"):
+        remote.run(prof, gone)
+    with pytest.raises(remote.RemoteError, match="nothing recorded yet"):
+        remote.run(vd.Profile("empty", root=prof.dir.parent), host)
+
+
+def test_only_the_trainer_code_and_listed_clips_are_sent(rig):
+    prof, _, _ = rig
+    names = [name for _, name in remote.code_files()]
+    assert "voicetrain/finetune.py" in names and "stt/models.py" in names and "voicetrain/prompts.txt" in names
+    assert all(n.split("/")[0] in remote.CODE_PACKAGES and "__pycache__" not in n for n in names)
+    (prof.dir / "words.txt").write_text("Secret Project\n")
+    (prof.dir / "clips" / "stray.wav").write_bytes(b"not in the manifest")
+    sent = [name for _, name in remote.profile_files(prof)]
+    assert sent[0] == "manifest.jsonl" and len(sent) == 4 and "clips/stray.wav" not in sent
+
+
+# ── configuration ───────────────────────────────────────────────────────────
+def test_no_host_means_the_feature_is_off(tmp_path):
+    assert remote.load_config(tmp_path, env={}) is None
+
+
+def test_config_comes_from_the_data_folder_and_the_environment_wins(tmp_path):
+    (tmp_path / remote.CONFIG_FILE).write_text(json.dumps(
+        {"host": "from-file", "dir": "~/train", "wrap": "queue run --", "python": 3}))
+    h = remote.load_config(tmp_path, env={})
+    assert (h.host, h.dir, h.wrap, h.python_path) == ("from-file", "~/train", "queue run --", "~/train/.venv/bin/python")
+    h = remote.load_config(tmp_path, env={"VOXWIRE_TRAIN_HOST": "me@gpu.example", "VOXWIRE_TRAIN_PYTHON": "/opt/py"})
+    assert (h.host, h.dir, h.python_path) == ("me@gpu.example", "~/train", "/opt/py")
+    (tmp_path / remote.CONFIG_FILE).write_text("not json")
+    assert remote.load_config(tmp_path, env={}) is None
+
+
+@pytest.mark.parametrize("host", ["-oProxyCommand=evil", "a b", "host;rm -rf x", "$(id)"])
+def test_a_host_that_could_be_an_option_or_a_command_is_refused(tmp_path, host):
+    with pytest.raises(remote.RemoteError, match="not an ssh destination"):
+        remote.load_config(tmp_path, env={"VOXWIRE_TRAIN_HOST": host})
+
+
+def test_remote_paths_are_quoted_from_the_home_folder():
+    assert remote._q("/abs/my dir") == "'/abs/my dir'"
+    assert remote._q("~/my dir") == '"$HOME"/\'my dir\''
+    assert remote._q("vt/x") == '"$HOME"/vt/x'
+    assert remote._q("x; rm -rf y") == '"$HOME"/\'x; rm -rf y\''
+
+
+# ── the background job the page follows ─────────────────────────────────────
+def _wait(cond, timeout=5.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return
+        time.sleep(0.01)
+    raise AssertionError("condition not reached in time")
+
+
+def test_a_job_reports_progress_and_refuses_a_second_run(rig):
+    prof, host, _ = rig
+    release, done = [], []
+
+    def runner(profile, h, args, on_line, on_stage):
+        on_stage("train")
+        on_line("[NeMo I] a library's own chatter")
+        on_line("[voicetrain] step 1/3")
+        _wait(lambda: release)
+        return {"verdict": "better"}
+
+    job = remote.Job()
+    assert job.status()["state"] == "idle"
+    assert job.start(prof, host, on_done=done.append, runner=runner)
+    _wait(lambda: job.status()["progress"])
+    s = job.status()
+    assert (s["state"], s["stage"], s["profile"]) == ("running", "train", "me")
+    assert s["progress"] == ["step 1/3"] and len(s["lines"]) == 2    # the page follows the trainer's own lines
+    assert not job.start(prof, host, runner=runner)            # one at a time
+    release.append(1)
+    _wait(lambda: job.status()["state"] == "done")
+    assert job.status()["report"] == {"verdict": "better"} and done == [{"verdict": "better"}]
+
+
+def test_a_job_that_fails_shows_the_reason_and_can_run_again(rig):
+    prof, host, _ = rig
+
+    def broken(*a, **k):
+        raise remote.RemoteError("training failed (exit 1): out of memory")
+
+    job = remote.Job()
+    job.start(prof, host, runner=broken)
+    _wait(lambda: job.status()["state"] == "error")
+    assert job.status()["error"] == "training failed (exit 1): out of memory"
+    assert job.start(prof, host, runner=lambda *a, **k: {})
+    _wait(lambda: job.status()["state"] == "done")
+
+
+def test_cli_without_a_host_says_what_to_set(tmp_path, monkeypatch, capsys):
+    for key in list(os.environ):
+        if key.startswith("VOXWIRE_TRAIN_"):
+            monkeypatch.delenv(key)
+    assert remote.main(["--data-dir", str(tmp_path)]) == 2
+    assert "VOXWIRE_TRAIN_HOST" in capsys.readouterr().err
+
+
+def test_cv_only_is_refused_before_anything_is_sent(rig):
+    prof, host, home = rig
+    with pytest.raises(remote.RemoteError, match="--cv-only saves no model"):
+        remote.run(prof, host, ["--cv-only"])
+    assert not (home / "vt" / "profiles").exists()
+
+
+def test_a_take_saved_during_the_upload_waits_for_the_next_run(rig, monkeypatch, tmp_path):
+    prof, host, home = rig
+    real_send = remote._send
+
+    def send(h, command, files, what):
+        if what == "sending the trainer":          # the recordings go next: save a take now
+            prof.add_clip(prof.next_prompt(), tmp_path / "take.wav")
+        return real_send(h, command, files, what)
+
+    monkeypatch.setattr(remote, "_send", send)
+    lines = []
+    remote.run(prof, host, on_line=lines.append)
+    there = home / "vt" / "profiles" / "me"
+    sent = [json.loads(line) for line in (there / "manifest.jsonl").read_text().splitlines()]
+    assert len(sent) == 3 and len(list((there / "clips").glob("*.wav"))) == 3
+    assert "[voicetrain] trained on 3 clips" in lines and len(prof.entries()) == 4
+    assert not list(prof.dir.glob(".snapshot-*"))
+
+
+def test_a_run_that_is_not_clearly_better_keeps_the_model_you_have(rig, monkeypatch):
+    prof, host, home = rig
+    (prof.dir / "model-mlx").mkdir()
+    (prof.dir / "model-mlx" / "model.safetensors").write_text("the model in use")
+    (prof.dir / "report.json").write_text('{"verdict": "better", "tuned_wer": 0.05}')
+    script = home / "vt" / ".venv" / "bin" / "python"
+    script.write_text(script.read_text().replace('"verdict": "better"', '"verdict": "unclear"'))
+    lines = []
+    report = remote.run(prof, host, on_line=lines.append)
+    assert report["verdict"] == "unclear" and report["installed"] is False
+    assert (prof.dir / "model-mlx" / "model.safetensors").read_text() == "the model in use"
+    assert json.loads((prof.dir / "report.json").read_text())["tuned_wer"] == 0.05
+    assert json.loads((prof.dir / remote.LAST_RUN).read_text())["verdict"] == "unclear"
+    assert any("kept the model you have" in line for line in lines)
+    assert not list(prof.dir.glob(".incoming-*"))

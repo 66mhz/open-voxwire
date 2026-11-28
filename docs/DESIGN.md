@@ -167,6 +167,57 @@ native NSAlert remains the human-facing dialog in the menubar (unchanged), and
 Windows/Linux report the gate as unsupported. No executor path is enabled on any
 OS until a per-OS, synthetic-input-rejecting gate is built and human-reviewed.
 
+## 5. Your voice: measure, train, keep learning
+
+Fusion fixes the microphone. It does not fix an accent, a murmur, or the words
+only you use, and in throat-only mode there is no air mic to borrow from. For
+those the model has to learn the speaker. The rule for this whole layer is
+that nothing is adopted on a feeling: every step is scored on the speaker's
+own recordings, and a change is recommended only when it beats chance.
+
+- **One data folder per speaker** (`voice-data/<profile>/`, git-ignored;
+  `voicetrain/dataset.py`). It holds two kinds of clip, each with its text: a
+  prompt read from the `/train` page, and a *correction*, a real dictation the
+  speaker fixed afterwards (audio as dictated, text as meant). Corrections are
+  how the data grows from ordinary use, and they are the words the speaker
+  actually dictates.
+- **Which model hears you best** (`voicetrain/bench.py`). Every downloaded
+  model is run over the speaker's clips on this machine, through the same
+  `stt.transcribe` dictation uses. Models are compared pairwise on the same
+  clips; a switch is recommended only when the gap is larger than a different
+  draw of sentences would explain.
+- **Training** (`voicetrain/finetune.py`, on a CUDA machine). LoRA updates on
+  Parakeet's encoder, folded back into the weights and converted to MLX
+  (`voicetrain/nemo_to_mlx.py`), so the result is an ordinary model row.
+- **A cross-check instead of a held-out handful.** With minutes of speech, a
+  10% test split is a few dozen words. The trainer scores every clip with a
+  model trained on the other four fifths (5 folds), compares before and after
+  clip by clip with a paired bootstrap, and writes a verdict: `better`,
+  `unclear` or `worse`. The saved model then trains on everything. The model
+  menu shows the verdict, so a model that only looks better is labelled so.
+- **Training from this machine** (`voicetrain/remote.py`). The GPU machine is
+  named in local configuration only (environment, or a file in the git-ignored
+  data folder). One run sends the trainer's code and the clips over SSH, runs
+  the trainer (behind an optional wrapper command, for a job queue or a GPU
+  lock), and installs the model it returns. The page's button can use only
+  that configured machine: a web request cannot choose a host or a command.
+- **Your words** (`words.txt`, `voicetrain/words.py`). The speaker's own names
+  and terms become sentences to read, and dictation re-spells them by a fixed
+  rule, with no model: a heard word that is the term letter for letter, or two
+  adjacent words that merge into it at the fixup guard's own bar ("box wire" to
+  "Voxwire"). Nothing is added or dropped. The rule is narrow on purpose:
+  re-spelling any word that merely resembled a term made 31 wrong changes in
+  540 real transcripts ("changed" to "Exchange") and was dropped; the narrow
+  rule made none. Passing the terms to the fixup LLM as a hint was tried too and
+  changed nothing, so the fixup's prompt is as it was.
+- **Silence is not transcribed.** A press with nobody speaking is dropped
+  before speech-to-text, because a model handed silence makes words up, and
+  dictation would paste them.
+
+The loop, end to end: dictate, fix what came out wrong, train when a few
+minutes have piled up, and switch only when the report says the new model is
+better. Guide: [voice-training.md](voice-training.md).
+
 ## Public core ↔ private instance
 
 Voxwire (public) is consumed as a **dependency**. A private instance installs the
@@ -218,6 +269,9 @@ and there is one source of truth for the core.
   tray elsewhere. The executor confirm gate is deny-by-default on every OS.
 - Server-authoritative settings that the menubar and web UI both reflect, and an
   always-on macOS LaunchAgent.
+- **Voice training** (§5): record prompts and keep fixed dictations, check which
+  model hears you best, train LoRA on Parakeet from this machine on your own GPU
+  machine, with a cross-checked verdict on every result.
 
 **In build-out**
 
@@ -225,6 +279,8 @@ and there is one source of truth for the core.
   (`scripts/fusion_eval.py`; protocol in [fusion-eval.md](fusion-eval.md)).
 - Two-separate-device live capture (the `align()` primitive exists).
 - The throat-only enhancement model.
+- Voice training beyond Parakeet: the same loop for Whisper, a one-key "fix the
+  last dictation" from any app, and training on two-channel (throat + air) clips.
 - The persona/executor security model, including a per-OS confirm gate that rejects
   synthetic input.
 - Multi-server tool federation.

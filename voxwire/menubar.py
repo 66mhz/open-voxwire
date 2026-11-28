@@ -172,12 +172,13 @@ class VoxwireApp(rumps.App):
         self.m_battery = rumps.MenuItem("Throat mic: —")
         self.m_testconfirm = rumps.MenuItem("Test native confirmation…", callback=self.test_confirm)
         self.m_web = rumps.MenuItem("Open web config…", callback=self.open_web)
+        self.m_train = rumps.MenuItem("Train my voice…", callback=self.open_train)
         self.m_kill = rumps.MenuItem("■ Kill switch", callback=self.kill)
         self.menu = [
             self.m_status, None,
             self.m_arm, self.m_device, self.m_model, self.m_dictation, None,
             self.m_perms, self.m_battery, None,
-            self.m_testconfirm, self.m_web, None,
+            self.m_testconfirm, self.m_web, self.m_train, None,
             self.m_kill,
             rumps.MenuItem("Quit Voxwire", callback=self.quit_app),
         ]
@@ -311,6 +312,9 @@ class VoxwireApp(rumps.App):
 
     def open_web(self, _):
         webbrowser.open(BASE)
+
+    def open_train(self, _):
+        webbrowser.open(BASE + "/train")
 
     def kill(self, _):
         post("/api/mic/release", {})
