@@ -158,8 +158,9 @@ its report as `last-run.json`. A first model is installed whatever its verdict,
 labeled with it, and used only if you pick it. Dictation reloads a model whose
 files changed on disk, however they were replaced. One run per profile goes at a
 time, on the Mac and on the training machine: a second one (the page and the
-command line, say) is refused until the first has finished; a lock left by a
-run that died is cleared after 12 hours. Trainer options go after
+command line, say) is refused until the first has finished. A run renews its
+lock every two minutes while it waits in a queue or trains; a lock not renewed
+for an hour is from a run that died, and is cleared. Trainer options go after
 `--`, for example `python -m voicetrain.remote -- --steps 60`.
 
 | Setting | Meaning |

@@ -219,7 +219,11 @@ def _fetch(host: Host, command: str, dest: Path) -> None:
         raise RemoteError(f"fetching the model failed: {' / '.join(err) or f'exit {proc.returncode}'}")
 
 
-LOCK_STALE_MINUTES = 12 * 60          # a lock older than this is from a run that died
+# A run renews its lock and its code folder every HEARTBEAT_SECONDS while the
+# trainer waits in a queue or trains; one not renewed for LOCK_STALE_MINUTES
+# is from a run that died, and is cleared.
+HEARTBEAT_SECONDS = 120
+LOCK_STALE_MINUTES = 60
 
 
 @contextlib.contextmanager
@@ -239,12 +243,17 @@ def _local_lock(profile: dataset.Profile):
         yield
 
 
+def lock_dir(prof: str) -> str:
+    return f"{prof}.lock"
+
+
 @contextlib.contextmanager
 def _remote_lock(host: Host, prof: str):
     """One run per profile on the training machine, wherever it was started: a
     lock folder made by mkdir (atomic), owned by this run, removed at the end.
-    One left by a run that died is cleared after LOCK_STALE_MINUTES."""
-    q, token = _q(f"{prof}.lock"), secrets.token_hex(8)
+    The run renews it while it trains (see `run`); one not renewed for
+    LOCK_STALE_MINUTES is from a run that died, and is cleared."""
+    q, token = _q(lock_dir(prof)), secrets.token_hex(8)
     out = _run(host, f"umask 077; if [ -d {q} ] && [ -n \"$(find {q} -maxdepth 0 -mmin +{LOCK_STALE_MINUTES})\" ]; "
                      f"then rm -rf {q}; fi; if mkdir {q} 2>/dev/null; then echo {token} > {q}/owner; "
                      "echo taken; else echo busy; fi", "taking the training machine's lock")
@@ -311,7 +320,12 @@ def run(profile: dataset.Profile, host: Host, trainer_args: list[str] | None = N
 
             stage("train")
             args = " ".join(shlex.quote(a) for a in (trainer_args or []))
-            command = (f"cd {_q(code)} && {host.wrap + ' ' if host.wrap else ''}"
+            # While the trainer waits in a queue (the wrap command) or trains,
+            # a heartbeat renews the lock and this run's code folder, so no
+            # other run takes them for a dead run's leftovers.
+            beat = (f"( while sleep {HEARTBEAT_SECONDS}; do touch {_q(lock_dir(prof))} {_q(code)}; done ) "
+                    "</dev/null >/dev/null 2>&1 & beat=$!; trap 'kill $beat 2>/dev/null' EXIT; ")
+            command = (f"cd {_q(code)} || exit 3; {beat}{host.wrap + ' ' if host.wrap else ''}"
                        f"{_q(python)} -u -m voicetrain.finetune {_q(prof)} {args}").strip()
             proc = subprocess.Popen(_ssh(host, command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, text=True, errors="replace")

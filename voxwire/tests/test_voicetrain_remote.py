@@ -356,3 +356,23 @@ def test_a_failure_while_installing_leaves_the_model_and_its_scores_together(rig
         remote.run(prof, host)
     assert (prof.dir / "model-mlx" / "model.safetensors").read_text() == "the model in use"
     assert json.loads((prof.dir / "report.json").read_text())["tuned_wer"] == 0.05
+
+
+def test_a_queued_or_training_run_keeps_its_lock_and_code_alive(rig, monkeypatch, tmp_path):
+    # A queue (the wrap command) can hold the trainer for hours: the run renews
+    # its lock and code folder meanwhile, so nothing takes them for a dead run's.
+    prof, host, home = rig
+    monkeypatch.setattr(remote, "HEARTBEAT_SECONDS", 1)
+    marks = tmp_path / "marks"
+    _script(home / "queue", f'''#!/bin/sh
+lock="$HOME/vt/profiles/me.lock"
+python3 -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime)' "$lock" >> "{marks}"
+sleep 2.5
+python3 -c 'import os,sys; print(os.stat(sys.argv[1]).st_mtime)' "$lock" >> "{marks}"
+exec "$@"
+''')
+    queued = remote.Host(host.host, host.dir, wrap='"$HOME"/queue', ssh=host.ssh)
+    remote.run(prof, queued)
+    before, after = (float(x) for x in marks.read_text().split())
+    assert after > before                                   # renewed while it waited
+    assert not (home / "vt" / "profiles" / "me.lock").exists()

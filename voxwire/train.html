@@ -233,9 +233,17 @@ function render(s) {
 async function loadMic() {
   const [st, dv] = await Promise.all([api("GET", "/api/dictation/status"), api("GET", "/api/devices")]);
   if (!st.ok || !dv.ok) { say("Couldn't read the mic settings from Voxwire.", "bad"); return; }
-  const d = st.data;
-  mic = {device_index: d.device, channels: d.channels || 1, fusion_mode: d.fusion_mode || "fusion"};
-  const dev = (dv.data.devices || []).find(x => x.index === d.device);
+  const d = st.data, inputs = dv.data.devices || [];
+  // Dictation's device only once it was set and is a real input here (the
+  // unset default, 0, may not be an input); else the system's default input,
+  // else the first. The same rule as the menu bar (menubar.adopt_device).
+  const pick = (d.configured && inputs.find(x => x.index === d.device))
+    || inputs.find(x => x.is_default) || inputs[0];
+  if (!pick) { say("No microphone found. Connect one, then reload this page.", "bad"); return; }
+  const same = pick.index === d.device;
+  mic = {device_index: pick.index, channels: same ? (d.channels || 1) : 1,
+         fusion_mode: d.fusion_mode || "fusion"};
+  const dev = pick;
   const how = mic.channels === 2 ? `2 mics, ${mic.fusion_mode}` : "1 channel";
   $("mic").textContent = `mic: ${dev ? dev.name : "device " + d.device} (${how})`;
   // Keep the mic warm so a Bluetooth headset's link is up before the first take.
