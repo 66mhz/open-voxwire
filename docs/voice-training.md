@@ -165,7 +165,7 @@ run that died is cleared after 12 hours. Trainer options go after
 | Setting | Meaning |
 |---|---|
 | `VOXWIRE_TRAIN_HOST` | The ssh destination: a host alias or `user@host`. Login must work without a prompt (a key); nothing here ever asks for a password. |
-| `VOXWIRE_TRAIN_DIR` | A folder on that machine, default `voxwire-train` in the home folder. Code goes in `<dir>/code`, your clips in `<dir>/profiles/<profile>`, readable by your user only. |
+| `VOXWIRE_TRAIN_DIR` | A folder on that machine, default `voxwire-train` in the home folder. Each run's copy of the trainer goes in a folder of its own under `<dir>/code/` (removed when the run ends), your clips in `<dir>/profiles/<profile>`, readable by your user only. |
 | `VOXWIRE_TRAIN_PYTHON` | The Python there with the `[train]` extra. Default `<dir>/.venv/bin/python`. |
 | `VOXWIRE_TRAIN_WRAP` | Optional. A command put in front of the trainer, for a job queue or a GPU lock, for example `srun --gres=gpu:1`. |
 
@@ -317,9 +317,9 @@ is all it needs. One difference: the auxiliary `omega` term of NeMo's TDT loss
 (a small regulariser) is left out.
 
 If it runs out of memory, `--batch-size 2 --accumulate 8` keeps the same
-effective batch with less activation memory, and `--freeze-layers 16` trains
-fewer layers. `--freeze-layers 0` trains the whole encoder, which needs about
-12-13 GB.
+effective batch with less activation memory. With `--method full`,
+`--freeze-layers 16` trains fewer layers and `--freeze-layers 0` trains the
+whole encoder, which needs about 12-13 GB; LoRA refuses both options.
 
 There is no activation checkpointing: NeMo's Conformer encoder has no switch
 for it, and it would barely help, since the budget here is weights and

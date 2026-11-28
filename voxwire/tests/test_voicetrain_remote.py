@@ -77,7 +77,7 @@ def test_a_run_sends_trains_and_installs_the_model(rig):
     assert not list(prof.dir.glob(".incoming-*")) and not (prof.dir / ".model-mlx.old").exists()
     # on the machine: the trainer's code, the clips, and nothing readable by others
     there = home / "vt" / "profiles" / "me"
-    assert (home / "vt" / "code" / "voicetrain" / "prompts.txt").is_file()
+    assert list((home / "vt" / "code").iterdir()) == []     # this run's copy of the trainer is gone
     assert len(list((there / "clips").glob("*.wav"))) == 3
     assert stat.S_IMODE((there / "clips").stat().st_mode) & 0o077 == 0
     assert stat.S_IMODE(next((there / "clips").iterdir()).stat().st_mode) & 0o077 == 0
@@ -315,3 +315,44 @@ def test_one_run_per_profile_at_a_time_on_the_training_machine(rig):
     os.utime(lock, (old, old))                                  # that run died long ago
     remote.run(prof, host)
     assert not lock.exists()                                    # ours is released at the end
+
+
+def test_each_run_has_its_own_trainer_code_and_dead_runs_copies_are_cleared(rig):
+    prof, host, home = rig
+    code = home / "vt" / "code"
+    (code / "running-elsewhere").mkdir(parents=True)          # another profile's run, in progress
+    (code / "dead").mkdir()
+    old = time.time() - (remote.LOCK_STALE_MINUTES + 5) * 60
+    os.utime(code / "dead", (old, old))
+    seen = []
+    real_send = remote._send
+
+    def send(h, command, files, what):
+        if what == "sending the trainer":
+            seen.append(command)
+        return real_send(h, command, files, what)
+
+    remote._send = send
+    try:
+        remote.run(prof, host)
+    finally:
+        remote._send = real_send
+    assert sorted(p.name for p in code.iterdir()) == ["running-elsewhere"]
+    assert "rm -rf" not in seen[0] and "/code/" in seen[0]   # never touches another run's code
+
+
+@pytest.mark.parametrize("fail_at", ["link", "switch"])
+def test_a_failure_while_installing_leaves_the_model_and_its_scores_together(rig, monkeypatch, fail_at):
+    prof, host, _ = rig
+    (prof.dir / "model-mlx").mkdir()                          # a model from before versions
+    (prof.dir / "model-mlx" / "model.safetensors").write_text("the model in use")
+    (prof.dir / "report.json").write_text('{"verdict": "better", "tuned_wer": 0.05}')
+
+    def broken(*a, **k):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(remote.publish, "link" if fail_at == "link" else "publish", broken)
+    with pytest.raises(remote.RemoteError, match="No space left"):
+        remote.run(prof, host)
+    assert (prof.dir / "model-mlx" / "model.safetensors").read_text() == "the model in use"
+    assert json.loads((prof.dir / "report.json").read_text())["tuned_wer"] == 0.05
