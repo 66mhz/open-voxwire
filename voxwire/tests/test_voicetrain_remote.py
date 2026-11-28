@@ -279,7 +279,7 @@ def test_a_failed_install_puts_back_both_the_model_and_its_report(rig, monkeypat
         remote.run(prof, host)
     assert (prof.dir / "model-mlx" / "model.safetensors").read_text() == "the model in use"
     assert json.loads((prof.dir / "report.json").read_text())["tuned_wer"] == 0.05
-    assert sorted(p.name for p in prof.dir.iterdir() if p.name.startswith(".")) == []
+    assert sorted(p.name for p in prof.dir.iterdir() if p.name.startswith(".")) == [".train.lock"]
 
 
 def test_a_model_and_its_report_change_together_in_one_switch(rig):
@@ -290,3 +290,28 @@ def test_a_model_and_its_report_change_together_in_one_switch(rig):
     assert live.is_symlink() and report.is_symlink()
     assert json.loads(report.read_text()) == json.loads((live / "report.json").read_text())
     assert len(list(prof.dir.glob(".model-mlx.v*"))) == 2          # the one in use and the one before
+
+
+def test_one_run_per_profile_at_a_time_on_this_machine(rig):
+    import fcntl
+    prof, host, home = rig
+    with open(prof.dir / ".train.lock", "a+") as held:          # another process's run
+        fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(remote.RemoteError, match="already going on this machine"):
+            remote.run(prof, host)
+    assert not (home / "vt" / "profiles" / "me" / "clips").exists()   # nothing was sent
+    remote.run(prof, host)                                     # free again: runs
+
+
+def test_one_run_per_profile_at_a_time_on_the_training_machine(rig):
+    prof, host, home = rig
+    lock = home / "vt" / "profiles" / "me.lock"
+    lock.mkdir(parents=True)                                    # a run started from elsewhere
+    (lock / "owner").write_text("someone else\n")
+    with pytest.raises(remote.RemoteError, match="going on the training machine"):
+        remote.run(prof, host)
+    assert (lock / "owner").read_text() == "someone else\n"    # theirs is left alone
+    old = time.time() - (remote.LOCK_STALE_MINUTES + 5) * 60
+    os.utime(lock, (old, old))                                  # that run died long ago
+    remote.run(prof, host)
+    assert not lock.exists()                                    # ours is released at the end

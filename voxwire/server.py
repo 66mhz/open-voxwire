@@ -1153,7 +1153,7 @@ def train_run_status(profile: str = voicedata.DEFAULT_PROFILE) -> dict:
     host, problem = _train_host()
     report = None
     try:
-        report = json.loads((prof.dir / "report.json").read_text(encoding="utf-8"))
+        report = json.loads(stt.models.report_path(prof.dir).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         pass
     job = _train_job.status()

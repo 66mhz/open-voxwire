@@ -156,7 +156,10 @@ cross-check says **better**: a run that isn't clearly better than the base
 leaves the model you have as it was (you may be dictating with it) and keeps
 its report as `last-run.json`. A first model is installed whatever its verdict,
 labeled with it, and used only if you pick it. Dictation reloads a model whose
-files changed on disk, however they were replaced. Trainer options go after
+files changed on disk, however they were replaced. One run per profile goes at a
+time, on the Mac and on the training machine: a second one (the page and the
+command line, say) is refused until the first has finished; a lock left by a
+run that died is cleared after 12 hours. Trainer options go after
 `--`, for example `python -m voicetrain.remote -- --steps 60`.
 
 | Setting | Meaning |

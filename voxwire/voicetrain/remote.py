@@ -34,9 +34,11 @@ Your clips go to that one machine and nowhere else. Only stdlib is imported.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -216,6 +218,48 @@ def _fetch(host: Host, command: str, dest: Path) -> None:
         raise RemoteError(f"fetching the model failed: {' / '.join(err) or f'exit {proc.returncode}'}")
 
 
+LOCK_STALE_MINUTES = 12 * 60          # a lock older than this is from a run that died
+
+
+@contextlib.contextmanager
+def _local_lock(profile: dataset.Profile):
+    """One run per profile on this machine, across processes (the app and the
+    command line): an advisory lock on <profile>/.train.lock."""
+    try:
+        import fcntl
+    except ImportError:                       # Windows: the app's Job still runs one at a time
+        yield
+        return
+    with open(profile.dir / ".train.lock", "a+") as f:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise RemoteError("a training run for this profile is already going on this machine") from None
+        yield
+
+
+@contextlib.contextmanager
+def _remote_lock(host: Host, prof: str):
+    """One run per profile on the training machine, wherever it was started: a
+    lock folder made by mkdir (atomic), owned by this run, removed at the end.
+    One left by a run that died is cleared after LOCK_STALE_MINUTES."""
+    q, token = _q(f"{prof}.lock"), secrets.token_hex(8)
+    out = _run(host, f"umask 077; if [ -d {q} ] && [ -n \"$(find {q} -maxdepth 0 -mmin +{LOCK_STALE_MINUTES})\" ]; "
+                     f"then rm -rf {q}; fi; if mkdir {q} 2>/dev/null; then echo {token} > {q}/owner; "
+                     "echo taken; else echo busy; fi", "taking the training machine's lock")
+    if out.strip() != "taken":
+        raise RemoteError("another training run for this profile is going on the training machine; "
+                          "try again when it has finished")
+    try:
+        yield
+    finally:
+        try:
+            _run(host, f"[ \"$(cat {q}/owner 2>/dev/null)\" = {token} ] && rm -rf {q}; true",
+                 "releasing the training machine's lock")
+        except RemoteError:
+            pass
+
+
 def run(profile: dataset.Profile, host: Host, trainer_args: list[str] | None = None,
         on_line=None, on_stage=None) -> dict:
     """Train `profile` on `host` and install the result. Returns the report.
@@ -241,69 +285,71 @@ def run(profile: dataset.Profile, host: Host, trainer_args: list[str] | None = N
             f"no Python at {python} on the training machine. Set it up once "
             "(docs/voice-training.md), or point VOXWIRE_TRAIN_PYTHON at it.") from None
 
-    stage("send")
     if not profile.entries():
         raise RemoteError("nothing recorded yet: read some sentences first")
-    frozen = Path(tempfile.mkdtemp(prefix=".snapshot-", dir=profile.dir))
-    try:
-        files = snapshot(profile, frozen)
-        _send(host, f"umask 077; cd {_q(code)} && rm -rf {' '.join(CODE_PACKAGES)} && tar xzf -",
-              code_files(), "sending the trainer")
-        _send(host, f"umask 077; cd {_q(prof)} && rm -rf clips manifest.jsonl && tar xzf - "
-                    "&& chmod -R go-rwx .", files, "sending the recordings")
-    finally:
-        shutil.rmtree(frozen, ignore_errors=True)
-    say(f"sent {len(files) - 1} clips")
+    # One run per profile at a time, here and on the training machine, from
+    # upload to install: two runs would share the files there and here.
+    with _local_lock(profile), _remote_lock(host, prof):
+        stage("send")
+        frozen = Path(tempfile.mkdtemp(prefix=".snapshot-", dir=profile.dir))
+        try:
+            files = snapshot(profile, frozen)
+            _send(host, f"umask 077; cd {_q(code)} && rm -rf {' '.join(CODE_PACKAGES)} && tar xzf -",
+                  code_files(), "sending the trainer")
+            _send(host, f"umask 077; cd {_q(prof)} && rm -rf clips manifest.jsonl && tar xzf - "
+                        "&& chmod -R go-rwx .", files, "sending the recordings")
+        finally:
+            shutil.rmtree(frozen, ignore_errors=True)
+        say(f"sent {len(files) - 1} clips")
 
-    stage("train")
-    args = " ".join(shlex.quote(a) for a in (trainer_args or []))
-    command = (f"cd {_q(code)} && {host.wrap + ' ' if host.wrap else ''}"
-               f"{_q(python)} -u -m voicetrain.finetune {_q(prof)} {args}").strip()
-    proc = subprocess.Popen(_ssh(host, command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, errors="replace")
-    tail: list[str] = []
-    for line in proc.stdout:
-        line = line.rstrip()
-        if line:
-            tail = (tail + [line])[-8:]
-            say(line)
-    if proc.wait() != 0:
-        raise RemoteError(f"training failed (exit {proc.returncode}): {' / '.join(tail[-3:])}")
+        stage("train")
+        args = " ".join(shlex.quote(a) for a in (trainer_args or []))
+        command = (f"cd {_q(code)} && {host.wrap + ' ' if host.wrap else ''}"
+                   f"{_q(python)} -u -m voicetrain.finetune {_q(prof)} {args}").strip()
+        proc = subprocess.Popen(_ssh(host, command), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, text=True, errors="replace")
+        tail: list[str] = []
+        for line in proc.stdout:
+            line = line.rstrip()
+            if line:
+                tail = (tail + [line])[-8:]
+                say(line)
+        if proc.wait() != 0:
+            raise RemoteError(f"training failed (exit {proc.returncode}): {' / '.join(tail[-3:])}")
 
-    stage("fetch")
-    incoming = Path(tempfile.mkdtemp(prefix=".incoming-", dir=profile.dir))
-    try:
-        # -h: on the training machine model-mlx is a link to its current version.
-        _fetch(host, f"cd {_q(prof)} && tar chf - model-mlx report.json", incoming)
-        model, report_path = incoming / "model-mlx", incoming / "report.json"
-        if not (model / "config.json").is_file() or not (model / "model.safetensors").is_file():
-            raise RemoteError("the training machine returned no converted model")
-        report = json.loads(report_path.read_text(encoding="utf-8"))
-        live = profile.dir / "model-mlx"
-        if live.exists() and report.get("verdict") != "better":
-            # Keep the model there: it may be the one dictation uses.
-            report["installed"] = False
-            dataset._write_atomic(profile.dir / LAST_RUN,
-                                  json.dumps(report, indent=2, ensure_ascii=False) + "\n")
-            say(f"[voicetrain] not clearly better ({report.get('verdict')}): kept the model you have")
-            stage("done")
-            return report
-        report["installed"] = True
-        # The report travels inside the model folder, and report.json is a
-        # link into it: one switch of the model-mlx link (voicetrain.publish)
-        # changes the model and its scores together, and a failure changes
-        # neither.
-        dataset._write_atomic(model / "report.json", json.dumps(report, indent=2, ensure_ascii=False) + "\n")
-        publish.publish(model, live)
-        publish.link(profile.dir / "report.json", "model-mlx/report.json")
-        (profile.dir / LAST_RUN).unlink(missing_ok=True)
-    except (OSError, ValueError) as exc:
-        raise RemoteError(f"installing the model failed: {exc}") from None
-    finally:
-        shutil.rmtree(incoming, ignore_errors=True)
-    stage("done")
-    return report
-
+        stage("fetch")
+        incoming = Path(tempfile.mkdtemp(prefix=".incoming-", dir=profile.dir))
+        try:
+            # -h: on the training machine model-mlx is a link to its current version.
+            _fetch(host, f"cd {_q(prof)} && tar chf - model-mlx report.json", incoming)
+            model, report_path = incoming / "model-mlx", incoming / "report.json"
+            if not (model / "config.json").is_file() or not (model / "model.safetensors").is_file():
+                raise RemoteError("the training machine returned no converted model")
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            live = profile.dir / "model-mlx"
+            if live.exists() and report.get("verdict") != "better":
+                # Keep the model there: it may be the one dictation uses.
+                report["installed"] = False
+                dataset._write_atomic(profile.dir / LAST_RUN,
+                                      json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+                say(f"[voicetrain] not clearly better ({report.get('verdict')}): kept the model you have")
+                stage("done")
+                return report
+            report["installed"] = True
+            # The report travels inside the model folder, and report.json is a
+            # link into it: one switch of the model-mlx link (voicetrain.publish)
+            # changes the model and its scores together, and a failure changes
+            # neither.
+            dataset._write_atomic(model / "report.json", json.dumps(report, indent=2, ensure_ascii=False) + "\n")
+            publish.publish(model, live)
+            publish.link(profile.dir / "report.json", "model-mlx/report.json")
+            (profile.dir / LAST_RUN).unlink(missing_ok=True)
+        except (OSError, ValueError) as exc:
+            raise RemoteError(f"installing the model failed: {exc}") from None
+        finally:
+            shutil.rmtree(incoming, ignore_errors=True)
+        stage("done")
+        return report
 
 class Job:
     """One training run in the background, for the /train page to start and
