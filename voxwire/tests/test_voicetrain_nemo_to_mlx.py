@@ -187,3 +187,15 @@ def test_a_failed_swap_puts_the_previous_model_back(tmp_path, monkeypatch):
         n2m.write_mlx_dir(out, _config(), n2m.convert_state_dict(_state()))
     assert (out / "model.safetensors").read_text() == "the model in use"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["model-mlx"]
+
+
+def test_extra_files_such_as_the_report_go_into_the_same_version(tmp_path):
+    pytest.importorskip("safetensors")
+    out = tmp_path / "model-mlx"
+    n2m.write_mlx_dir(out, _config(), n2m.convert_state_dict(_state()), extra={"report.json": '{"v": 1}'})
+    n2m.write_mlx_dir(out, _config(), n2m.convert_state_dict(_state()), extra={"report.json": '{"v": 2}'})
+    assert json.loads((out / "report.json").read_text()) == {"v": 2}
+    for bad in ("../x", "config.json"):
+        with pytest.raises(ValueError):
+            n2m.write_mlx_dir(out, _config(), n2m.convert_state_dict(_state()), extra={bad: "x"})
+    assert json.loads((out / "report.json").read_text()) == {"v": 2}

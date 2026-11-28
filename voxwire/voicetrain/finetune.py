@@ -49,6 +49,7 @@ from pathlib import Path
 import numpy as np
 
 from stt.models import TRAIN_BASES
+from voicetrain import publish
 
 MANIFEST = "manifest.jsonl"
 REPORT = "report.json"
@@ -1024,12 +1025,14 @@ def train(args: argparse.Namespace) -> dict:
     model.save_to(str(tmp_nemo))
     os.replace(tmp_nemo, nemo_path)
     _log(f"saved {nemo_path}")
-    summary = nemo_to_mlx.convert(nemo_path, profile / MLX_DIR)
-    _log(f"converted for the Mac: {summary['out_dir']} ({summary['tensors']} tensors)")
-
+    # The report goes into the model's own version folder, and report.json is
+    # a link into it: the weights and their scores change in one switch.
     report.update({"nemo": f"{MODEL_DIR}/{nemo_path.name}", "mlx_dir": MLX_DIR,
                    "total_seconds": round(time.time() - t_run, 1)})
-    _write_json_atomic(profile / REPORT, report)
+    summary = nemo_to_mlx.convert(nemo_path, profile / MLX_DIR, extra={
+        REPORT: json.dumps(report, indent=2, ensure_ascii=False) + "\n"})
+    _log(f"converted for the Mac: {summary['out_dir']} ({summary['tensors']} tensors)")
+    publish.link(profile / REPORT, f"{MLX_DIR}/{REPORT}")
     _log(f"wrote {profile / REPORT}")
     if result["verdict"] != "better":
         _log("the tuned model is NOT clearly better than the base on clips it did not train on "

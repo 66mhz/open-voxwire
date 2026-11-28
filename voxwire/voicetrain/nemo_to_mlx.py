@@ -170,11 +170,13 @@ def read_nemo(nemo_path: str | Path) -> tuple[dict, dict[str, np.ndarray]]:
     return cfg, arrays
 
 
-def write_mlx_dir(out_dir: str | Path, config: dict, weights: Mapping[str, np.ndarray]) -> Path:
+def write_mlx_dir(out_dir: str | Path, config: dict, weights: Mapping[str, np.ndarray],
+                  extra: Mapping[str, str] | None = None) -> Path:
     """Write config.json + model.safetensors to `out_dir`, replacing any previous
     conversion in one step once the new one is complete (`voicetrain.publish`:
     `out_dir` becomes a link to a version folder), so nothing ever finds it
-    missing or half-written."""
+    missing or half-written. `extra` files (name -> text, such as the training
+    report) go into the same version, so they change with the weights."""
     from safetensors.numpy import save_file
 
     # Absolute, but not resolved: out_dir may already be the link to a version.
@@ -184,6 +186,10 @@ def write_mlx_dir(out_dir: str | Path, config: dict, weights: Mapping[str, np.nd
     try:
         (stage / CONFIG_FILE).write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
         save_file({k: np.ascontiguousarray(v) for k, v in weights.items()}, str(stage / WEIGHTS_FILE))
+        for name, text in (extra or {}).items():
+            if Path(name).name != name or name in (CONFIG_FILE, WEIGHTS_FILE):
+                raise ValueError(f"not an extra file name: {name!r}")
+            (stage / name).write_text(text, encoding="utf-8")
         publish.publish(stage, out_dir)
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
@@ -191,13 +197,14 @@ def write_mlx_dir(out_dir: str | Path, config: dict, weights: Mapping[str, np.nd
     return out_dir
 
 
-def convert(nemo_path: str | Path, out_dir: str | Path) -> dict:
-    """Convert `nemo_path` into an MLX model directory at `out_dir`. Returns a
-    small summary (tensor count, parameter count, model class)."""
+def convert(nemo_path: str | Path, out_dir: str | Path, extra: Mapping[str, str] | None = None) -> dict:
+    """Convert `nemo_path` into an MLX model directory at `out_dir` (with `extra`
+    files, see `write_mlx_dir`). Returns a small summary (tensor count,
+    parameter count, model class)."""
     cfg, state = read_nemo(nemo_path)
     config = convert_config(cfg)
     weights = convert_state_dict(state)
-    write_mlx_dir(out_dir, config, weights)
+    write_mlx_dir(out_dir, config, weights, extra)
     return {"out_dir": str(Path(out_dir).resolve()), "tensors": len(weights),
             "params": int(sum(v.size for v in weights.values())),
             "target": config["target"].rsplit(".", 1)[1]}

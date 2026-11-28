@@ -118,3 +118,44 @@ def test_a_transcription_keeps_its_model_when_another_thread_drops_it(monkeypatc
     spec = ModelSpec("k", "mlx", "parakeet", "/m", "m", 1.0)
     assert b.transcribe("clip.wav", spec).text == "heard"
     assert b.transcribe("clip.wav", spec).text == "heard"   # dropped, so loaded again
+
+
+def test_the_registry_can_be_read_while_another_thread_refreshes_it(tmp_path):
+    import threading
+    before = set(stt.MODELS)
+    stop, errors = threading.Event(), []
+
+    for i in range(6):
+        _model(tmp_path, f"p{i}", {"base_wer": 0.1, "tuned_wer": 0.05, "verdict": "better"})
+
+    def churn(names):
+        try:
+            while not stop.is_set():
+                for name in names:                   # rows come and go
+                    w = tmp_path / name / "model-mlx" / "model.safetensors"
+                    w.unlink() if w.exists() else w.write_bytes(b"\0")
+                    stt.refresh_voice_models(tmp_path)
+        except Exception as e:
+            errors.append(e)
+
+    def read():
+        try:
+            for _ in range(300):
+                stt.available_models()
+                stt.models_snapshot()
+        except Exception as e:                       # what an unguarded dict walk raises
+            errors.append(e)
+
+    t = [threading.Thread(target=churn, args=(["p0", "p1", "p2"],)),
+         threading.Thread(target=churn, args=(["p3", "p4", "p5"],)), threading.Thread(target=read)]
+    try:
+        for x in t:
+            x.start()
+        t[2].join()
+    finally:
+        stop.set()
+        for x in t:
+            x.join()
+        for key in set(stt.MODELS) - before:
+            del stt.MODELS[key]
+    assert errors == []

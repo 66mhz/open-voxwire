@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
+import threading
 from pathlib import Path
 
 from .base import (ModelSpec, SttBackend, Transcript, get_backend, register,
@@ -40,6 +41,7 @@ _discover_backends()
 
 __all__ = [
     "MODELS", "ModelSpec", "Transcript", "SttBackend", "refresh_voice_models", "forget_loaded",
+    "models_snapshot",
     "register", "unregister", "registered", "get_backend",
     "available_backends", "available_models", "backend_for",
     "model_available", "model_on_disk", "repo_on_disk", "default_model", "transcribe",
@@ -91,14 +93,27 @@ def available_backends() -> list[str]:
     return [b.name for b in registered() if _safe_available(b)]
 
 
+# MODELS is changed only by refresh_voice_models, under this lock; code that
+# walks it takes a snapshot (`models_snapshot`), so a refresh in another thread
+# never changes a dict mid-iteration.
+_registry_lock = threading.Lock()
+
+
+def models_snapshot() -> dict[str, ModelSpec]:
+    """A copy of MODELS that a concurrent refresh can't change under you."""
+    with _registry_lock:
+        return dict(MODELS)
+
+
 def refresh_voice_models(data_dir) -> list[str]:
     """Add the models trained on your voice under `data_dir` to MODELS (and drop
     ones whose folder is gone). Returns their keys. Cheap: one directory scan."""
     from .models import voice_models
     found = voice_models(Path(data_dir))
-    for key in [k for k, s in MODELS.items() if "-voice" in k and k not in found]:
-        del MODELS[key]
-    MODELS.update(found)
+    with _registry_lock:
+        for key in [k for k in MODELS if "-voice" in k and k not in found]:
+            MODELS.pop(key, None)
+        MODELS.update(found)
     return list(found)
 
 
@@ -129,7 +144,7 @@ def model_available(model_key: str) -> bool:
 def available_models() -> dict[str, ModelSpec]:
     """The subset of `MODELS` whose backend is available AND can run it here."""
     out: dict[str, ModelSpec] = {}
-    for key, spec in MODELS.items():
+    for key, spec in models_snapshot().items():
         b = get_backend(spec.backend)
         if b and _safe_available(b) and _safe_supports(b, spec):
             out[key] = spec
