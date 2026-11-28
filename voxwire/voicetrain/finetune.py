@@ -486,10 +486,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--batch-size", type=int, default=DEFAULT_BATCH, help="clips per forward pass (default %(default)s)")
     ap.add_argument("--accumulate", type=int, default=DEFAULT_ACCUMULATE,
                     help="batches per optimizer step (default %(default)s)")
-    ap.add_argument("--freeze-layers", type=int, default=DEFAULT_FREEZE_LAYERS,
-                    help="freeze the lower N encoder layers + subsampling (default %(default)s; 0 trains all)")
+    ap.add_argument("--freeze-layers", type=int, default=None,
+                    help=f"--method full only: freeze the lower N encoder layers + subsampling "
+                         f"(default {DEFAULT_FREEZE_LAYERS}; 0 trains all)")
     ap.add_argument("--train-decoder", action="store_true",
-                    help="also train the prediction network and joint (off: keeps the language prior)")
+                    help="--method full only: also train the prediction network and joint "
+                         "(off: keeps the language prior)")
     ap.add_argument("--device", choices=("cuda", "cpu"), default="cuda",
                     help="cuda for a real run; cpu only for a few-step smoke test")
     ap.add_argument("--precision", choices=("auto", "bf16-mixed", "16-mixed", "32"), default="auto",
@@ -514,6 +516,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ap.error("--lr must be positive")
     if args.lora_rank < 1:
         ap.error("--lora-rank must be at least 1")
+    # These two shape full fine-tuning only; LoRA trains its own small updates
+    # on every encoder layer and nothing else, so accepting them there would
+    # record a setting that never took effect.
+    if args.method == "lora":
+        for flag, given in (("--train-decoder", args.train_decoder),
+                            ("--freeze-layers", args.freeze_layers is not None)):
+            if given:
+                ap.error(f"{flag} is for --method full; LoRA leaves the decoder as shipped "
+                         "and adapts every encoder layer")
+    if args.freeze_layers is None:
+        args.freeze_layers = DEFAULT_FREEZE_LAYERS
     if args.freeze_layers < 0:
         ap.error("--freeze-layers must be 0 or more")
     return args
@@ -992,7 +1005,8 @@ def train(args: argparse.Namespace) -> dict:
         "test_words": result["words"], "base_word_errors": result["base_word_errors"],
         "tuned_word_errors": result["tuned_word_errors"],
         "steps": steps, "lr": args.lr, "batch_size": args.batch_size, "accumulate": args.accumulate,
-        "freeze_layers": args.freeze_layers, "train_decoder": args.train_decoder,
+        "freeze_layers": None if lora else args.freeze_layers,
+        "train_decoder": False if lora else args.train_decoder,
         "trainable_params": sizes["trainable"], "total_params": sizes["total"],
         "est_static_vram_gb": round(sizes["est_gb"], 2), "peak_vram_gb": peak_gb,
         "device": args.device, "precision": precision, "seed": args.seed,

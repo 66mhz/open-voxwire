@@ -320,14 +320,16 @@ def test_cli_defaults_are_the_documented_conservative_ones():
 
 
 def test_cli_overrides():
-    a = ft.parse_args(["p", "--steps", "5", "--lr", "1e-5", "--batch-size", "2", "--accumulate", "8",
-                       "--device", "cpu", "--freeze-layers", "0", "--train-decoder", "--name", "v2-me"])
+    a = ft.parse_args(["p", "--method", "full", "--steps", "5", "--lr", "1e-5", "--batch-size", "2",
+                       "--accumulate", "8", "--device", "cpu", "--freeze-layers", "0", "--train-decoder",
+                       "--name", "v2-me"])
     assert (a.steps, a.lr, a.batch_size, a.accumulate) == (5, 1e-5, 2, 8)
     assert (a.device, a.freeze_layers, a.train_decoder, a.name) == ("cpu", 0, True, "v2-me")
 
 
 @pytest.mark.parametrize("bad", [["--lora-rank", "0"], ["--steps", "0"], ["--lr", "0"], ["--batch-size", "0"],
-                                 ["--freeze-layers", "-1"], ["--device", "mps"], ["--name", "../x"],
+                                 ["--method", "full", "--freeze-layers", "-1"], ["--device", "mps"],
+                                 ["--name", "../x"], ["--train-decoder"], ["--freeze-layers", "8"],
                                  ["--folds", "1"], ["--folds", "-2"], ["--cv-only", "--folds", "0"]])
 def test_cli_rejects_bad_values(bad, capsys):
     with pytest.raises(SystemExit):
