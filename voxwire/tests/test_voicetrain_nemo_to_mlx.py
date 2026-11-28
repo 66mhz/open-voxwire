@@ -186,7 +186,7 @@ def test_a_failed_swap_puts_the_previous_model_back(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="disk trouble"):
         n2m.write_mlx_dir(out, _config(), n2m.convert_state_dict(_state()))
     assert (out / "model.safetensors").read_text() == "the model in use"
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["model-mlx"]
+    assert sorted(p.name for p in tmp_path.iterdir() if p.name != ".model-mlx.lock") == ["model-mlx"]
 
 
 def test_extra_files_such_as_the_report_go_into_the_same_version(tmp_path):

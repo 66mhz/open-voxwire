@@ -14,11 +14,16 @@ new one, never neither. The previous version is kept (a reader may still be
 loading it) and older ones are removed. A folder from before versions is turned
 into a version the first time; that one switch is the only two-step moment.
 
+One publication at a time per path, across processes: each holds an advisory
+lock on .<name>.lock from the version rename through the switch and the
+pruning, so one can never prune a version another is about to switch to.
+
 The link target is relative, so a profile folder can be moved or copied whole.
 Only stdlib.
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import time
@@ -51,28 +56,42 @@ def link(path: Path, target: str) -> None:
     _point(path, target)
 
 
+@contextlib.contextmanager
+def _one_at_a_time(live: Path):
+    """Wait for any other publication to `live` to finish (an advisory lock)."""
+    try:
+        import fcntl
+    except ImportError:                       # Windows: no flock; one process publishes
+        yield
+        return
+    with open(live.parent / f".{live.name}.lock", "a+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
 def publish(staged: Path, live: Path, keep: int = 1) -> Path:
     """Make `live` show the complete folder `staged` (on the same filesystem).
     Returns the version folder it became. On any failure `live` is left as it
     was and `staged` is gone; `keep` earlier versions are kept, older removed."""
     staged, live = Path(staged), Path(live)
-    version = live.parent / f".{live.name}.v{time.time_ns()}"
-    staged.rename(version)
-    legacy = None
-    try:
-        if live.is_dir() and not live.is_symlink():
-            # A plain folder from before versions becomes a version itself,
-            # named to sort before every real version (it is older than all).
-            legacy = live.parent / f".{live.name}.v0{time.time_ns()}"
-            live.rename(legacy)
-        _point(live, version.name)
-    except BaseException:
-        if legacy is not None and not live.exists() and not live.is_symlink():
-            legacy.rename(live)
-        shutil.rmtree(version, ignore_errors=True)
-        raise
-    current = version.name
-    older = [v for v in versions(live) if v.name != current]
-    for old in older[:max(0, len(older) - keep)]:
-        shutil.rmtree(old, ignore_errors=True)
-    return version
+    with _one_at_a_time(live):
+        version = live.parent / f".{live.name}.v{time.time_ns()}"
+        staged.rename(version)
+        legacy = None
+        try:
+            if live.is_dir() and not live.is_symlink():
+                # A plain folder from before versions becomes a version itself,
+                # named to sort before every real version (it is older than all).
+                legacy = live.parent / f".{live.name}.v0{time.time_ns()}"
+                live.rename(legacy)
+            _point(live, version.name)
+        except BaseException:
+            if legacy is not None and not live.exists() and not live.is_symlink():
+                legacy.rename(live)
+            shutil.rmtree(version, ignore_errors=True)
+            raise
+        current = version.name
+        older = [v for v in versions(live) if v.name != current]
+        for old in older[:max(0, len(older) - keep)]:
+            shutil.rmtree(old, ignore_errors=True)
+        return version

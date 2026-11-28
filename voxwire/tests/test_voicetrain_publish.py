@@ -64,3 +64,35 @@ def test_link_makes_or_repoints_a_link_in_one_step(tmp_path):
     assert os.readlink(tmp_path / "report.json") == "model-mlx/report.json"
     publish.link(tmp_path / "report.json", "model-mlx/report.json")      # already so: nothing to do
     assert os.readlink(tmp_path / "report.json") == "model-mlx/report.json"
+
+
+def test_publications_to_one_path_take_turns(tmp_path, monkeypatch):
+    # One publication pauses between moving its version in and switching to it;
+    # two more arrive meanwhile. They must wait, not prune the paused one's
+    # version, so the link never ends up pointing at a deleted folder.
+    import threading
+    live = tmp_path / "model-mlx"
+    publish.publish(_folder(tmp_path / "s0", "first"), live)
+    paused, go = threading.Event(), threading.Event()
+    real_point = publish._point
+
+    def slow_point(live_, target):
+        if threading.current_thread().name == "A":
+            paused.set()
+            go.wait(5)
+        real_point(live_, target)
+
+    monkeypatch.setattr(publish, "_point", slow_point)
+    stages = {n: _folder(tmp_path / f"s-{n}", n) for n in "ABC"}
+    threads = {n: threading.Thread(target=publish.publish, args=(stages[n], live), name=n) for n in "ABC"}
+    threads["A"].start()
+    assert paused.wait(5)
+    threads["B"].start()
+    threads["C"].start()
+    threads["B"].join(0.3)
+    assert threads["B"].is_alive() and threads["C"].is_alive()        # waiting their turn
+    go.set()
+    for t in threads.values():
+        t.join(5)
+    assert live.resolve().is_dir() and (live / "model.safetensors").read_text() in ("B", "C")
+    assert len(publish.versions(live)) == 2
