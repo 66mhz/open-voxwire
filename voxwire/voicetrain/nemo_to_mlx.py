@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import sys
@@ -39,6 +40,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
+
+from voicetrain import publish
 
 CONFIG_FILE = "config.json"
 WEIGHTS_FILE = "model.safetensors"
@@ -169,29 +172,19 @@ def read_nemo(nemo_path: str | Path) -> tuple[dict, dict[str, np.ndarray]]:
 
 def write_mlx_dir(out_dir: str | Path, config: dict, weights: Mapping[str, np.ndarray]) -> Path:
     """Write config.json + model.safetensors to `out_dir`, replacing any previous
-    conversion only once the new one is complete (so a failed run never leaves a
-    half-written model where the app looks for one)."""
+    conversion in one step once the new one is complete (`voicetrain.publish`:
+    `out_dir` becomes a link to a version folder), so nothing ever finds it
+    missing or half-written."""
     from safetensors.numpy import save_file
 
-    out_dir = Path(out_dir).resolve()
+    # Absolute, but not resolved: out_dir may already be the link to a version.
+    out_dir = Path(os.path.abspath(out_dir))
     out_dir.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=f".{out_dir.name}-", dir=out_dir.parent))
     try:
         (stage / CONFIG_FILE).write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
         save_file({k: np.ascontiguousarray(v) for k, v in weights.items()}, str(stage / WEIGHTS_FILE))
-        old = None
-        if out_dir.exists():
-            old = out_dir.with_name(f".{out_dir.name}-old")
-            shutil.rmtree(old, ignore_errors=True)
-            out_dir.rename(old)
-        try:
-            stage.rename(out_dir)
-        except BaseException:
-            if old is not None and not out_dir.exists():
-                old.rename(out_dir)            # the previous model goes back where it was
-            raise
-        if old is not None:
-            shutil.rmtree(old, ignore_errors=True)
+        publish.publish(stage, out_dir)
     except BaseException:
         shutil.rmtree(stage, ignore_errors=True)
         raise

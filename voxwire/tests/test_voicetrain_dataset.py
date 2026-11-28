@@ -182,3 +182,27 @@ def test_set_words_cleans_and_adds_sentences_to_read(prof):
 
 def test_words_are_capped(prof):
     assert len(prof.set_words([f"term{i}" for i in range(vd.MAX_WORDS + 50)])) == vd.MAX_WORDS
+
+
+def test_a_new_take_gets_a_new_file_and_the_old_one_goes_only_after(prof, tmp_path):
+    p = prof.next_prompt()
+    first = prof.add_clip(p, _wav(tmp_path / "a.wav", seconds=2.0))
+    second = prof.add_clip(p, _wav(tmp_path / "b.wav", seconds=3.0))
+    assert first["audio"] != second["audio"] and second["audio"].startswith(f"clips/{p.id}-")
+    assert not (prof.dir / first["audio"]).exists() and (prof.dir / second["audio"]).exists()
+
+
+def test_a_take_that_fails_to_save_leaves_the_previous_one_whole(prof, tmp_path, monkeypatch):
+    p = prof.next_prompt()
+    first = prof.add_clip(p, _wav(tmp_path / "a.wav", seconds=2.0))
+    before = (prof.dir / first["audio"]).read_bytes()
+
+    def full_disk(*a, **k):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(prof, "_write_manifest", full_disk)
+    with pytest.raises(OSError, match="No space"):
+        prof.add_clip(p, _wav(tmp_path / "b.wav", seconds=3.0))
+    assert prof.entries()[p.id]["audio"] == first["audio"]
+    assert (prof.dir / first["audio"]).read_bytes() == before
+    assert sorted(f.name for f in prof.clips_dir.iterdir()) == [first["audio"].split("/")[1]]

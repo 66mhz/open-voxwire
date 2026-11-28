@@ -7,6 +7,7 @@ runtime → add an `SttBackend`. Never name a model or a repo anywhere else.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 from .base import ModelSpec
@@ -59,6 +60,13 @@ TRAIN_BASES: dict[str, str] = {
 }
 
 
+def model_path(home: Path) -> str:
+    """The path a trained model is loaded from: <home>/model-mlx, absolute but
+    not resolved. It is a link to the current version (voicetrain/publish.py),
+    so the path stays the same when a new version replaces the old one."""
+    return os.path.abspath(Path(home) / "model-mlx")
+
+
 def voice_models(data_dir: Path) -> dict[str, ModelSpec]:
     """Models trained on your voice (docs/voice-training.md): one row per profile
     under `data_dir` that has a converted `model-mlx/`. The repo is that folder's
@@ -92,7 +100,7 @@ def voice_models(data_dir: Path) -> dict[str, ModelSpec]:
             elif "verdict" not in report and not report.get("improved"):
                 score += ", no better than the base"
         who = "your voice" if prof.name == "default" else f"voice “{prof.name}”"
-        out[key] = ModelSpec(key, "mlx", "parakeet", str(model.resolve()),
+        out[key] = ModelSpec(key, "mlx", "parakeet", model_path(prof),
                              f"Parakeet TDT 0.6B v2, trained on {who}{score}", 2.4)
     return out
 

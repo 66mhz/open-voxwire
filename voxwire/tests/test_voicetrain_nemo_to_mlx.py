@@ -128,7 +128,8 @@ def test_write_replaces_a_previous_conversion_atomically(tmp_path):
     loaded = load_file(str(out / "model.safetensors"))
     assert loaded.keys() == weights.keys()
     assert all(np.array_equal(loaded[k], weights[k]) for k in weights)
-    assert sorted(p.name for p in tmp_path.iterdir()) == ["model-mlx"]  # no staging left behind
+    assert sorted(p.name for p in tmp_path.iterdir() if not p.name.startswith(".")) == ["model-mlx"]
+    assert out.is_symlink() and not list(tmp_path.glob(".model-mlx-*"))   # no staging left behind
 
 
 def _fake_nemo(path, state, cfg):

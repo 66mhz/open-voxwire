@@ -6,7 +6,9 @@ git-ignored folder, and Voxwire never sends it anywhere:
     <data dir>/<profile>/
       manifest.jsonl   one JSON object per clip, rewritten atomically on change:
                        {"id", "audio", "text", "split", "duration", ...}
-      clips/<id>.wav   16 kHz mono PCM16, exactly what dictation transcribes
+      clips/<id>-<random>.wav   16 kHz mono PCM16, exactly what dictation
+                       transcribes; a new file for every take (older
+                       profiles have clips/<id>.wav, read the same way)
       words.txt        optional: your own names and terms, one per line
       skipped.json     prompt ids you chose to skip
 
@@ -30,6 +32,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import tempfile
 import threading
 import time
@@ -239,21 +242,36 @@ class Profile:
             raise ClipRejected("nothing was heard; check the mic and record it again")
         return audio, duration
 
+    def _commit_take(self, key: str, audio: np.ndarray, make_entry) -> dict:
+        """Write `audio` under a new file name, point the manifest at it, and
+        only then remove the file of the take it replaces. A failure at any
+        step leaves the previous take and its manifest line as they were."""
+        self.clips_dir.mkdir(parents=True, exist_ok=True)
+        rel = f"clips/{key}-{secrets.token_hex(4)}.wav"
+        path = self.dir / rel
+        try:
+            sf.write(path, audio, SAMPLE_RATE, subtype="PCM_16")
+            entries = self.entries()
+            old = entries.get(key)
+            entry = entries[key] = make_entry(rel)
+            self._write_manifest(entries)
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+        if old and old.get("audio") != rel:
+            (self.dir / old["audio"]).unlink(missing_ok=True)
+        return entry
+
     def add_clip(self, prompt: Prompt, wav: Path) -> dict:
         """Check a recorded clip and store it as `prompt`'s take, replacing any
         earlier take. Raises ClipRejected for silence, a mis-press or a clip
         that ran far past one sentence."""
         audio, duration = self._checked_audio(wav)
         with self._lock:
-            self.clips_dir.mkdir(parents=True, exist_ok=True)
-            rel = f"clips/{prompt.id}.wav"
-            sf.write(self.dir / rel, audio, SAMPLE_RATE, subtype="PCM_16")
-            entry = {"id": prompt.id, "audio": rel, "text": prompt.text,
-                     "split": split_for(prompt.id), "duration": round(duration, 3),
-                     "source": prompt.source, "recorded_at": time.time()}
-            entries = self.entries()
-            entries[prompt.id] = entry
-            self._write_manifest(entries)
+            entry = self._commit_take(prompt.id, audio, lambda rel: {
+                "id": prompt.id, "audio": rel, "text": prompt.text,
+                "split": split_for(prompt.id), "duration": round(duration, 3),
+                "source": prompt.source, "recorded_at": time.time()})
             skipped = self.skipped()
             if prompt.id in skipped:
                 self._write_skipped(skipped - {prompt.id})
@@ -274,15 +292,10 @@ class Profile:
         pcm = (np.clip(audio, -1.0, 1.0) * 32767).astype("<i2").tobytes()
         cid = "c" + hashlib.sha1(pcm).hexdigest()[:10]
         with self._lock:
-            self.clips_dir.mkdir(parents=True, exist_ok=True)
-            rel = f"clips/{cid}.wav"
-            sf.write(self.dir / rel, audio, SAMPLE_RATE, subtype="PCM_16")
-            entry = {"id": cid, "audio": rel, "text": text, "split": "train",
-                     "duration": round(duration, 3), "source": CORRECTION,
-                     "heard": " ".join(str(heard).split()), "recorded_at": time.time()}
-            entries = self.entries()
-            entries[cid] = entry
-            self._write_manifest(entries)
+            entry = self._commit_take(cid, audio, lambda rel: {
+                "id": cid, "audio": rel, "text": text, "split": "train",
+                "duration": round(duration, 3), "source": CORRECTION,
+                "heard": " ".join(str(heard).split()), "recorded_at": time.time()})
         return entry
 
     def set_words(self, lines: list[str]) -> list[str]:
