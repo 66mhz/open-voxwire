@@ -41,7 +41,14 @@ jobs:
       # the smoke test's sentence; users don't need it.
       - name: PortAudio (Linux prerequisite) and espeak-ng (test speech)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libportaudio2 espeak-ng
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libportaudio2 espeak-ng pulseaudio
+
+      # A desktop session runs a sound server; a runner doesn't, and PortAudio
+      # won't start without one (Ubuntu 26.04 runners, from November 2026).
+      # A per-user PulseAudio with its default null sink stands in for it.
+      - name: Sound server (what a desktop session provides)
+        if: runner.os == 'Linux'
+        run: pulseaudio --start --exit-idle-time=-1 && pactl info | head -n 3
 
       - name: Install, as the README says
         run: ./scripts/install.sh
