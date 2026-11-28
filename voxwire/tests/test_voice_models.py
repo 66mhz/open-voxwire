@@ -159,3 +159,11 @@ def test_the_registry_can_be_read_while_another_thread_refreshes_it(tmp_path):
         for key in set(stt.MODELS) - before:
             del stt.MODELS[key]
     assert errors == []
+
+
+def test_the_scores_come_from_inside_the_model_version_when_they_are_there(tmp_path):
+    d = _model(tmp_path, "default", {"base_wer": 0.3, "tuned_wer": 0.2, "verdict": "better"})   # stale top-level copy
+    (d / "report.json").write_text(json.dumps({"base_wer": 0.15, "tuned_wer": 0.06, "verdict": "better"}))
+    assert "15.0% → 6.0%" in voice_models(tmp_path)["parakeet-v2-voice"].label
+    (tmp_path / "default" / "report.json").unlink()                                         # link never made
+    assert "15.0% → 6.0%" in voice_models(tmp_path)["parakeet-v2-voice"].label

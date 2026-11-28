@@ -60,6 +60,14 @@ TRAIN_BASES: dict[str, str] = {
 }
 
 
+def report_path(home: Path) -> Path:
+    """A trained model's report: the copy inside its version folder (it changes
+    with the weights, in one switch), else <home>/report.json (a model from
+    before versions)."""
+    inside = Path(home) / "model-mlx" / "report.json"
+    return inside if inside.is_file() else Path(home) / "report.json"
+
+
 def model_path(home: Path) -> str:
     """The path a trained model is loaded from: <home>/model-mlx, absolute but
     not resolved. It is a link to the current version (voicetrain/publish.py),
@@ -81,7 +89,7 @@ def voice_models(data_dir: Path) -> dict[str, ModelSpec]:
             continue
         report = {}
         try:
-            report = json.loads((prof / "report.json").read_text())
+            report = json.loads(report_path(prof).read_text())
         except (OSError, ValueError):
             pass
         base = report.get("base_key", "parakeet-v2")
