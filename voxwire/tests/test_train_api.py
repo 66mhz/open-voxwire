@@ -1,5 +1,7 @@
 """The /train page's API: takes move from scratch recordings into a profile,
 bad takes are refused with a reason, and the scratch copy never piles up."""
+import json
+
 import numpy as np
 import pytest
 import soundfile as sf
@@ -327,8 +329,9 @@ def test_each_model_has_its_own_run_and_report(isolated, no_host, monkeypatch):
         (home / "model-mlx").mkdir(parents=True)
         (home / "model-mlx" / "config.json").write_text("{}")
         (home / "model-mlx" / "weights.safetensors").write_bytes(b"0")
-        (home / "report.json").write_text('{"base_key": "whisper-large-v3", "base_wer": 0.13, '
-                                          '"tuned_wer": 0.06, "verdict": "better"}')
+        whisper = "whisper-large-v3"
+        (home / "report.json").write_text(json.dumps({"base_key": whisper, "base_wer": 0.13,
+                                                      "tuned_wer": 0.06, "verdict": "better"}))
         return {"verdict": "better"}
 
     monkeypatch.setattr(server.voiceremote, "run", whisper_run)

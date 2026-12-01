@@ -31,10 +31,13 @@ import argparse
 import json
 import os
 import re
+import shutil
 import tempfile
 from pathlib import Path
 
 import numpy as np
+
+from voicetrain import publish
 
 WEIGHTS = "weights.safetensors"
 CONFIG = "config.json"
@@ -177,6 +180,22 @@ def convert_model(model, out_dir: str | Path, state: dict | None = None) -> dict
     return {"out_dir": str(out_dir), "tensors": len(weights)}
 
 
+def convert_into(model, out_dir: str | Path, state: dict | None = None) -> dict:
+    """`convert_model` into `out_dir` without ever leaving it half written: the
+    new folder is completed beside it and swapped in, in one step
+    (voicetrain.publish), as the trainer installs its models. A model already
+    at `out_dir` stays usable until then, and stays as it was on a failure."""
+    out = Path(os.path.abspath(out_dir))      # not resolved: out_dir may be a version link
+    out.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))
+    try:
+        summary = convert_model(model, staging, state=state)
+        publish.publish(staging, out)
+    finally:
+        shutil.rmtree(staging, ignore_errors=True)
+    return {**summary, "out_dir": str(out)}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m voicetrain.hf_whisper_to_mlx",
                                  description=__doc__.split("\n\n")[0])
@@ -189,7 +208,7 @@ def main(argv: list[str] | None = None) -> int:
     # float16 is what gets written; the published checkpoints are float16 too,
     # so loading them this way changes no bit.
     model = WhisperForConditionalGeneration.from_pretrained(args.source, dtype=torch.float16)
-    print(json.dumps(convert_model(model, args.out_dir)))
+    print(json.dumps(convert_into(model, args.out_dir)))
     return 0
 
 

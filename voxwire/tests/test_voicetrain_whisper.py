@@ -107,6 +107,32 @@ def test_convs_are_transposed_and_everything_is_float16():
         conv.convert_state_dict({"model.encoder.layer_norm.weight": np.ones(3)})
 
 
+# ── the command line replaces a model in one step (pure) ────────────────────
+def _fake_convert(content, fail=False):
+    def convert_model(model, out_dir, state=None):
+        (out_dir / conv.WEIGHTS).write_text(content)
+        if fail:                                 # e.g. the disk fills before config.json
+            raise OSError("No space left on device")
+        (out_dir / conv.CONFIG).write_text("{}")
+        return {"out_dir": str(out_dir), "tensors": 1}
+    return convert_model
+
+
+def test_converting_over_a_model_never_leaves_it_half_written(tmp_path, monkeypatch):
+    out = tmp_path / "model-mlx"
+    out.mkdir()
+    (out / conv.WEIGHTS).write_text("old")
+    (out / conv.CONFIG).write_text('{"old": true}')
+    monkeypatch.setattr(conv, "convert_model", _fake_convert("new", fail=True))
+    with pytest.raises(OSError, match="No space left"):
+        conv.convert_into(None, out)
+    assert (out / conv.WEIGHTS).read_text() == "old" and (out / conv.CONFIG).read_text() == '{"old": true}'
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["model-mlx"]       # no staging left behind
+    monkeypatch.setattr(conv, "convert_model", _fake_convert("new"))
+    assert conv.convert_into(None, out)["out_dir"] == str(out)
+    assert out.is_symlink() and (out / conv.WEIGHTS).read_text() == "new"
+
+
 # ── with torch + transformers: a tiny random Whisper ────────────────────────
 def _tiny():
     torch = pytest.importorskip("torch")
