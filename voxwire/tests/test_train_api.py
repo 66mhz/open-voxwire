@@ -343,6 +343,11 @@ def test_each_model_has_its_own_run_and_report(isolated, no_host, monkeypatch):
         # Parakeet's view: a run is going, on Whisper; not its log
         p = client.get("/api/train/run").json()
         assert (p["state"], p["running_base"], p["progress"]) == ("running", "whisper-large-v3", [])
+        assert p["base"] == "parakeet-v2"
+        # another profile's page: a run is going, but neither its model nor its log is this one's
+        sam = client.get("/api/train/run?profile=sam").json()
+        assert (sam["state"], sam["base"], sam["profile"], sam["running_base"]) == \
+            ("running", "parakeet-v2", "sam", None)
         gate.set()
         _wait(lambda: client.get("/api/train/run?base=whisper-large-v3").json()["state"] == "done")
         w = client.get("/api/train/run?base=whisper-large-v3").json()

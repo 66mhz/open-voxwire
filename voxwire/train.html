@@ -445,7 +445,7 @@ function renderTrain(t) {
   const sel = $("trainBase");
   if (!sel.options.length) {
     for (const b of t.bases || []) sel.append(new Option(b.label, b.key));
-    sel.value = t.base && running ? t.base : (trainBase || sel.value);
+    sel.value = t.running_base || trainBase || sel.value;     // only this profile's own run is followed
   }
   sel.disabled = running;
   updateTrainBtn();

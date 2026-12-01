@@ -1175,7 +1175,9 @@ def train_run_status(profile: str = voicedata.DEFAULT_PROFILE,
     if job["profile"] != prof.name or job["base"] != base:
         # The run is another profile's, or another model's: say a run is going
         # (one at a time), but never show its log, error or scores as this one's.
-        job = {**job, "state": "running" if job["state"] == "running" else "idle",
+        # Its profile and model are not this page's either.
+        job = {**job, "profile": prof.name, "base": base,
+               "state": "running" if job["state"] == "running" else "idle",
                "report": None, "error": "", "lines": [], "progress": []}
     # The trained model's row in the model list, once its folder is in place.
     stt.refresh_voice_models(voicedata.DATA_DIR)
