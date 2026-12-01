@@ -32,6 +32,10 @@ if [ "$1" = venv ]; then
 if [ "$1" = -c ] && [ "$2" = "import sounddevice" ] && [ "${STUB_PORTAUDIO:-}" = missing ]; then
   echo "OSError: PortAudio library not found" >&2; exit 1
 fi
+if [ "$1" = -c ] && [ "$2" = "import sounddevice" ] && [ "${STUB_PORTAUDIO:-}" = no-server ]; then
+  echo "sounddevice.PortAudioError: Error initializing PortAudio: 'PulseAudio_Initialize: Can't connect to server'" >&2
+  exit 1
+fi
 exit 0
 PY
   chmod +x "$venv/bin/python"
@@ -98,6 +102,13 @@ def test_linux_without_portaudio_is_told_which_package_to_install(run_install):
     assert proc.returncode == 1
     assert "PortAudio" in proc.stderr and "libportaudio2" in proc.stderr
     assert "✓ installed" not in proc.stdout
+
+
+def test_linux_without_a_sound_server_installs_and_says_recording_needs_one(run_install):
+    proc, _ = run_install(STUB_OS="Linux", STUB_ARCH="x86_64", STUB_PORTAUDIO="no-server")
+    assert proc.returncode == 0, proc.stderr
+    assert "no sound server" in proc.stderr and "libportaudio2" not in proc.stderr
+    assert "✓ installed" in proc.stdout
 
 
 def test_linux_with_portaudio_installs_without_the_mac_stack(run_install):

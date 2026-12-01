@@ -51,13 +51,27 @@ uv pip install --python "$PY" \
 # 4. A first run records through PortAudio. The macOS and Windows sounddevice
 # wheels bundle it; Linux needs the system library, so say how to get it here
 # rather than fail later at startup.
-if ! "$PY" -c "import sounddevice" >/dev/null 2>&1; then
-  echo "✗ PortAudio, the audio library Voxwire records through, is missing." >&2
-  echo "  Debian/Ubuntu: sudo apt-get install libportaudio2" >&2
-  echo "  Fedora:        sudo dnf install portaudio" >&2
-  echo "  Arch:          sudo pacman -S portaudio" >&2
-  echo "  Then run this again." >&2
-  exit 1
+if ! sd_err="$("$PY" -c "import sounddevice" 2>&1)"; then
+  sd_why="$(printf '%s\n' "$sd_err" | tail -n 1)"
+  case "$sd_why" in
+    *PortAudioError*)
+      # The library is there but could not start: no sound server (PulseAudio
+      # or PipeWire) is running, as on a headless machine. Installing is done;
+      # recording needs the server.
+      echo "! PortAudio is installed but could not start: no sound server is running." >&2
+      echo "  ($sd_why)" >&2
+      echo "  Voxwire records once PulseAudio or PipeWire is running (a desktop session starts one)." >&2
+      ;;
+    *)
+      echo "✗ PortAudio, the audio library Voxwire records through, is missing." >&2
+      echo "  ($sd_why)" >&2
+      echo "  Debian/Ubuntu: sudo apt-get install libportaudio2" >&2
+      echo "  Fedora:        sudo dnf install portaudio" >&2
+      echo "  Arch:          sudo pacman -S portaudio" >&2
+      echo "  Then run this again." >&2
+      exit 1
+      ;;
+  esac
 fi
 
 echo

@@ -65,6 +65,11 @@ class SttBackend(ABC):
         raise."""
         return True
 
+    def forget(self, repo: str) -> None:
+        """Drop anything loaded from `repo`, so the next transcribe reads it from
+        disk again: a model trained on your voice is replaced in place when you
+        train again. Defaults to nothing (a backend that caches nothing)."""
+
 
 # ── backend registry (mirrors integrations.base) ────────────────────────────
 _BACKENDS: list[SttBackend] = []

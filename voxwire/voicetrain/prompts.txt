@@ -1,0 +1,257 @@
+# Voxwire voice-training prompts. One sentence per line; blank lines and lines
+# starting with # are ignored. A prompt's id is a hash of its text, so editing a
+# line makes it a new prompt and leaves recordings of the old one alone.
+#
+# Written for this project (no third-party corpus). The mix: everyday dictation,
+# commands a voice agent hears, numbers, and sentences dense in the sounds a
+# throat mic loses (s, sh, ch, f, th, t, k, p), which is where it mishears most.
+Please send the summary to the whole team before six this evening.
+Stop the tests and show me the first failure.
+The fresh fish market sells shrimp, scallops and squid on Saturdays.
+Open the settings file and search for the word timeout.
+She sells sea shells by the seashore every single summer.
+I think the fix is simple, but let's check it twice.
+Schedule a call with the design team for Thursday at 3:30.
+The kitchen sink has a slow leak that keeps dripping at night.
+Commit the changes with the message fix the flaky checkout test.
+Six thick thistle sticks sat in a stack by the shed.
+Can you split this list into two columns and sort them by date?
+Thanks for the quick reply, I'll take a look this afternoon.
+The forecast says strong winds and scattered showers through Sunday.
+Run the script again, but this time skip the slow steps.
+Fifty-five fast foxes fled from the farm at first light.
+Remind me to check the shipping status on Friday morning.
+The cache keeps stale results, so clear it and try once more.
+Chocolate chip cookies cooling on the kitchen counter smell fantastic.
+Create a new branch called feature search filters.
+We should test the new switch firmware before the next release.
+The sixth sheep is sick, so the farmer stayed up all night.
+Show me the last five commits on the main branch.
+Our flight was delayed, so we'll miss the first session.
+Please paste the error message into the chat so I can see it.
+Fresh French fries taste best straight from the fryer.
+Turn the volume down a little and restart the stream.
+The chief scientist presented her findings at the conference in Stockholm.
+Check whether the disk is full before you start the backup.
+Thick fog settled over the coast, and the ships slowed down.
+Draft a short note thanking everyone for their patience.
+List every file that changed since last Tuesday.
+Kids kicked the soccer ball across the park until sunset.
+The patch fixes a crash that happens when the cache is empty.
+Set a timer for 25 minutes and don't let me skip it.
+Strong coffee and quiet mornings help me think clearly.
+Move the meeting to next week and let everyone know.
+The thermostat shows 68 degrees, but the room feels colder.
+Search the docs for how to configure the proxy settings.
+Spring flowers sprout fast after the first soft rains.
+I'd like the shorter version, with fewer charts and more facts.
+Restart the server and watch the logs for a few seconds.
+Sixty-six students sat silently through the final exam.
+Write a function that checks whether a string is a valid email address.
+The trains were packed, so I stood the whole trip.
+Let's ship the small fix first and save the big change for later.
+Ask the assistant to summarize the thread in three bullets.
+Freshly squeezed orange juice costs $4 at the stand.
+Delete the temporary files, but keep the screenshots.
+Speech recognition struggles when the sounds at the start of words go missing.
+Thank you, that's exactly what I needed.
+Please translate this paragraph into plain, simple English.
+Cats chase shadows across the sunny kitchen floor.
+The build failed because a test expected seven items and got six.
+Text my sister that I'll be there in 15 minutes.
+Switch to the staging environment and check the status page.
+Several strange sounds started shortly after sunset.
+Update the spreadsheet with this month's costs and totals.
+The best part of the trip was the sunrise over the cliffs.
+Find the function that parses the config and add a test for it.
+Thirty-three thousand fans cheered as the team took the field.
+I'm not sure that's right, so let's double check the numbers.
+Scroll down to the section about security and read it out loud.
+Fix the typo in the second sentence of the introduction.
+She stitched the torn shirt sleeve with thick black thread.
+Show the chart as a bar graph and label each axis.
+My laptop fan spins fast whenever the tests run.
+Close all the tabs except the one with the docs.
+Chris fetched six crates of fresh peaches from the truck.
+The stats look strong this quarter, especially in the first six weeks.
+Put a checkmark next to every task that's finished.
+Wait, stop, that's not what I meant.
+Push the branch and open a draft pull request.
+The soft hiss of the kettle meant the tea was almost ready.
+Convert these dates to the format year, month, day.
+Fix the flaky test that fails only on Fridays.
+Several sharp stones cut through the soles of my shoes.
+Read me the next item on my list.
+The cost of shipping doubled since last summer.
+Mark this message as important and archive the rest.
+A quick check of the facts saves a lot of trouble later.
+Shut the window, the street noise is too loud.
+Explain the difference between these two approaches in a few sentences.
+The first task this morning is to finish the slides.
+Sixteen ships sailed south past the stormy cape.
+Copy the link and send it to the chat.
+Let's take a short break and come back in ten minutes.
+The software scans each file for secrets before every commit.
+Twist the cap tightly so the juice doesn't spill.
+Show me what changed in the last two pull requests.
+The speech sounded fast, but every word was clear.
+Add a comment explaining why this check exists.
+Fresh snow fell softly on the steep stone steps.
+Cancel the subscription before the trial ends.
+The test suite takes six minutes on this machine.
+I'll pick up the kids after school and stop for groceries.
+Search my notes for anything about the budget.
+Thin strips of shredded cheese sat on the fresh salad.
+Let the fans spin down before you shut the case.
+Sort the results so the newest ones show up first.
+Exactly six of the 60 tickets were sold at the desk.
+Check the forecast for the weekend and tell me if it will rain.
+That's fantastic news, congratulations to the whole team.
+Rename the file to final report and save it to the desktop.
+Stacks of sticky notes covered his desk and screen.
+The quickest path is to fix the parser and skip the rewrite.
+Pause the music while I take this call.
+Fourteen thirsty hikers shared the last flask of water.
+Compare the two versions side by side and highlight the differences.
+The chef chopped fresh chives and sprinkled them on the soup.
+Undo that last change, it broke the layout.
+We should switch the default to the faster model.
+The sun sets just after six this time of year.
+Show me the cheapest flights to Seattle next Thursday.
+Insert a table with three columns and five rows.
+Smoke from the distant fires tinted the sky orange.
+I'm still thinking it through, so don't send it yet.
+Install the package and run the setup script.
+The fresh paint smelled strong for several days.
+Tell me the status of every task assigned to me.
+Six slippery snails slid slowly up the stone wall.
+Please speak slower, I'm taking notes.
+Highlight the sentences that sound too stiff.
+Our first customer signed the contract on the fourth of March.
+Shift everything on the page a little to the left.
+Check that the backups finished last night.
+Thunderstorms forced the festival to start three hours late.
+Make the font bigger and the spacing a bit tighter.
+Five friends shared a pizza with spinach and fresh tomatoes.
+The script crashed because the path had a space in it.
+Send a thank you note to everyone who helped this week.
+Sharp shadows stretched across the parking lot at sunset.
+Show me only the errors and hide the warnings.
+That sounds fine, go ahead and start.
+Keep the first paragraph and cut the rest.
+Stuffed peppers and steamed rice is our usual Sunday dinner.
+Open a terminal in the project folder.
+The sixth test checks what happens when the input is empty.
+Please confirm the address before you ship the package.
+Fast cars and fresh coffee are his two favorite things.
+Write a short status update for the team chat.
+The fish swam fast through the shallow, sandy stream.
+Scroll back to the top and start reading again.
+The year 2026 was a busy one for the project.
+Stop recording and save what we have so far.
+Chilly winds swept the streets as the stores closed.
+Find every place where this setting is used.
+I said 15, not 50.
+The station clock struck six as the last train left.
+Summarize this article in two short sentences.
+Fasten your seat belt and switch off your phone.
+The kids built a fort from sticks, sheets and cushions.
+Clear the screen and show the latest results.
+Each step in the process should take less than a second.
+Book a table for six at 7:30 on Saturday.
+Spicy chips and fizzy drinks filled the snack shelf.
+Revert the commit that changed the theme.
+Throat microphones pick up the voice through the skin of the neck.
+Copy these steps into the setup guide.
+The first sip of hot tea on a frosty morning is the best.
+Ask before you delete anything outside this folder.
+Six short stories fit neatly into this slim paperback.
+Make a checklist for the trip and share it with me.
+The fix shipped this morning, and the crash reports stopped.
+Lock the screen when you step away from the desk.
+Swift streams rushed past the stepping stones.
+Turn on the lights in the kitchen.
+List the steps you'd take to speed this up.
+She shared her first chess trophy with her sister.
+Draft a reply that says yes, but next week works better.
+Fix the spacing between the buttons on the settings page.
+The dentist checked six teeth and found no cavities.
+Show me how much storage is left on this machine.
+Let's postpone the launch until the tests pass.
+Fresh strawberries are sweetest in the first weeks of summer.
+Read the last message from the chat again.
+Split the long function into three smaller ones.
+Bright flashes lit the sky as the storm passed.
+The cost is $6.49 plus shipping.
+I'll need a quiet space for this call.
+Check the spelling of every name in the list.
+Sacks of fresh flour sat stacked by the bakery's side door.
+Start a new document called weekly notes.
+What's the fastest way to get there by bus?
+The chip runs faster when the fans keep it cool.
+Please stop the music and start the timer.
+Stretch your shoulders and take a deep breath.
+Show the next three tasks on my list.
+The theater sold its last six seats an hour before the show.
+Attach the screenshot to the issue and assign it to me.
+Gusts of wind shook the shutters all night.
+That's the third time this test has failed today.
+Replace every tab with four spaces.
+Fresh sourdough sells out fast at the Saturday market.
+Ask the support team when the fix will ship.
+Stand up, stretch and step outside for a few minutes.
+The thick fog lifted just as the ferry left the dock.
+Save a copy of this page as a PDF.
+Sixty seconds is plenty of time to set the table.
+Check my calendar and find a free slot this week.
+Six fat cats sat still on the soft sofa.
+Change the subject line to something shorter.
+The first frost of the season killed the last tomatoes.
+Speak up a little, the microphone is quiet.
+Find the test that checks the login flow and run only that one.
+Chess clubs meet each Thursday after school.
+Wrap the long lines at 100 characters.
+She fixed the faucet herself and saved $50.
+Show the logs from the last 15 minutes.
+This sentence is short.
+Sticky toffee pudding is the restaurant's specialty.
+Tell the team the deploy is finished and stable.
+Switch the display to dark mode after sunset.
+Strange shapes shifted in the shadows of the forest.
+Disconnect the headset and use the laptop microphone.
+The stats show that fewer than 6% of users clicked.
+Turn this list into a short paragraph.
+Picking fresh peaches is the best part of August.
+Cancel that, I changed my mind.
+The chief engineer checked each step of the test plan.
+Search for flights that leave after six in the evening.
+Three thin threads hung from the frayed sleeve.
+Open the chart and zoom in on the last month.
+I'd rather fix it properly than patch it twice.
+The fans hissed softly as the fast machine started.
+Ask me before sending anything outside the team.
+Six scientists studied the speech sounds for several years.
+Show me the shortest route that avoids the highway.
+Feed the fish twice a day, but not too much.
+Scan the receipts and file them by month.
+Please don't change anything, just tell me what you'd fix.
+Steaming cups of cocoa warmed the skiers after the race.
+Set the status to busy until five.
+Shift the deadline by two days and tell the client.
+The test passes locally, but it fails in the pipeline.
+Pack sunscreen, snacks and a spare set of socks.
+Count how many times this word appears in the text.
+Thirsty plants on the sunny shelf need water twice a week.
+Start the transcript from the top and stop at the first question.
+Stop, wait, let me think about that for a second.
+The software speaks clearly, but it still mishears some words.
+The meeting is on March 21 at 4:15.
+My phone number ends in 6789.
+Version 2.3 fixed 11 bugs.
+It costs $75.60.
+The room number is 406.
+We need 16 chairs, four tables and two screens.
+The train leaves at 6:55 from platform 3.
+About 40% of the tests ran in under a second.
+Add 12, then subtract 3, and divide by 9.
+The package weighs 6.5 kilograms.

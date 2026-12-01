@@ -3,6 +3,8 @@ __pycache__/
 *.pyc
 .env
 recordings/
+# voice-training clips and tuned models: your voice, never committed
+voice-data/
 *.wav
 .DS_Store
 .vscode/

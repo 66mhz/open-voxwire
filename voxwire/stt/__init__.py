@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import importlib
 import pkgutil
+import threading
 from pathlib import Path
 
 from .base import (ModelSpec, SttBackend, Transcript, get_backend, register,
@@ -39,11 +40,34 @@ def _discover_backends() -> None:
 _discover_backends()
 
 __all__ = [
-    "MODELS", "ModelSpec", "Transcript", "SttBackend",
+    "MODELS", "ModelSpec", "Transcript", "SttBackend", "refresh_voice_models", "forget_loaded",
+    "models_snapshot",
     "register", "unregister", "registered", "get_backend",
     "available_backends", "available_models", "backend_for",
-    "model_available", "default_model", "transcribe",
+    "model_available", "model_on_disk", "repo_on_disk", "default_model", "transcribe",
 ]
+
+HF_HUB = Path.home() / ".cache" / "huggingface" / "hub"
+
+
+def repo_on_disk(repo: str) -> bool:
+    """Is this model already downloaded (so using it fetches nothing)? `repo` is a
+    Hugging Face repo id, or an absolute path for a model trained on your voice."""
+    if Path(repo).is_absolute():
+        return (Path(repo) / "config.json").exists()
+    d = HF_HUB / ("models--" + repo.replace("/", "--"))
+    if not d.exists():
+        return False
+    blobs = d / "blobs"
+    if blobs.exists() and list(blobs.glob("*.incomplete")):
+        return False
+    snaps = d / "snapshots"
+    return snaps.exists() and any(snaps.iterdir())
+
+
+def model_on_disk(model_key: str) -> bool:
+    spec = MODELS.get(model_key)
+    return bool(spec and repo_on_disk(spec.repo))
 
 
 def _safe_available(backend: SttBackend) -> bool:
@@ -69,6 +93,40 @@ def available_backends() -> list[str]:
     return [b.name for b in registered() if _safe_available(b)]
 
 
+# MODELS is changed only by refresh_voice_models, under this lock; code that
+# walks it takes a snapshot (`models_snapshot`), so a refresh in another thread
+# never changes a dict mid-iteration.
+_registry_lock = threading.Lock()
+
+
+def models_snapshot() -> dict[str, ModelSpec]:
+    """A copy of MODELS that a concurrent refresh can't change under you."""
+    with _registry_lock:
+        return dict(MODELS)
+
+
+def refresh_voice_models(data_dir) -> list[str]:
+    """Add the models trained on your voice under `data_dir` to MODELS (and drop
+    ones whose folder is gone). Returns their keys. Cheap: one directory scan."""
+    from .models import voice_models
+    found = voice_models(Path(data_dir))
+    with _registry_lock:
+        for key in [k for k in MODELS if "-voice" in k and k not in found]:
+            MODELS.pop(key, None)
+        MODELS.update(found)
+    return list(found)
+
+
+def forget_loaded(repo: str) -> None:
+    """Tell every backend to drop what it loaded from `repo` (a model folder that
+    was just replaced on disk), so the next transcribe uses the new weights."""
+    for b in registered():
+        try:
+            b.forget(repo)
+        except Exception:
+            pass
+
+
 def backend_for(model_key: str) -> SttBackend | None:
     """The backend that runs `model_key` (whether or not it's available), or None
     if the model or its backend is unknown."""
@@ -86,7 +144,7 @@ def model_available(model_key: str) -> bool:
 def available_models() -> dict[str, ModelSpec]:
     """The subset of `MODELS` whose backend is available AND can run it here."""
     out: dict[str, ModelSpec] = {}
-    for key, spec in MODELS.items():
+    for key, spec in models_snapshot().items():
         b = get_backend(spec.backend)
         if b and _safe_available(b) and _safe_supports(b, spec):
             out[key] = spec

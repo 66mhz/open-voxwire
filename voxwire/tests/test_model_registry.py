@@ -35,6 +35,7 @@ def test_tier_table_names_the_three_tiers():
 def test_no_registered_model_id_appears_outside_the_registries():
     ids = {m for tier in tiers.TIERS.values() for m in tier.models}
     ids |= {spec.repo for spec in stt.MODELS.values()}
+    ids |= set(stt.models.TRAIN_BASES.values())
     for path in _sources():
         text = path.read_text(errors="ignore")
         leaked = sorted(i for i in ids if i in text)
