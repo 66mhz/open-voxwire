@@ -64,6 +64,8 @@
   .btn:hover:not(:disabled) { border-color:var(--dim); }
   .btn:disabled { opacity:.35; cursor:not-allowed; }
   .btn.go { background:var(--accent2); color:#04141d; border-color:transparent; }
+  .pick { display:flex; gap:8px; align-items:center; }
+  select.btn { padding:8px 10px; }
   .head { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px; }
   .head h2 { font-size:15px; margin:0; letter-spacing:-.01em; }
   .hint { font-size:13px; color:var(--dim); margin:6px 0 0; }
@@ -148,7 +150,9 @@
 
   <div class="panel" id="trainPanel">
     <div class="head"><h2>Train on your voice</h2>
-      <button class="btn go" id="trainBtn" disabled>Train now</button></div>
+      <div class="pick">
+        <select class="btn" id="trainBase" aria-label="Model to train"></select>
+        <button class="btn go" id="trainBtn" disabled>Train now</button></div></div>
     <p class="hint" id="trainHint"></p>
     <pre class="log" id="trainLog" style="display:none"></pre>
     <div id="trainResult" style="display:none">
@@ -393,7 +397,8 @@ $("benchBtn").onclick = async () => {
 // ── Train on your voice ────────────────────────────────────────────────────
 const STAGES = {check: "Reaching the training machine…", send: "Sending your recordings…",
                 train: "Training…", fetch: "Bringing the model back…", done: "Done."};
-let trainTimer = null, lastTrain = null;
+let trainTimer = null, lastTrain = null, trainBase = null;
+const qb = s => q(s) + (trainBase ? `&base=${encodeURIComponent(trainBase)}` : "");
 
 // Can Train now run? Re-checked whenever the recordings change, not only when
 // the training status is polled (it isn't, between runs).
@@ -437,6 +442,12 @@ function renderReport(rep, t) {
 function renderTrain(t) {
   const running = t.state === "running";
   lastTrain = t;
+  const sel = $("trainBase");
+  if (!sel.options.length) {
+    for (const b of t.bases || []) sel.append(new Option(b.label, b.key));
+    sel.value = t.running_base || trainBase || sel.value;     // only this profile's own run is followed
+  }
+  sel.disabled = running;
   updateTrainBtn();
   if (!t.configured) {
     $("trainHint").textContent = t.config_error ||
@@ -446,7 +457,8 @@ function renderTrain(t) {
   } else if (t.state === "error") {
     $("trainHint").textContent = t.error;
   } else {
-    $("trainHint").textContent = `Sends your recordings to ${t.host}, trains there (a few minutes), and brings the model back.`;
+    const long = ($("trainBase").value || "").startsWith("whisper");
+    $("trainHint").textContent = `Sends your recordings to ${t.host}, trains there (${long ? "about half an hour" : "about 15 minutes"} for 60 sentences, longer for more), and brings the model back.`;
   }
   const log = t.state === "error" ? t.lines.slice(-6) : t.progress.slice(-6);
   $("trainLog").style.display = (running || t.state === "error") && log.length ? "" : "none";
@@ -455,15 +467,24 @@ function renderTrain(t) {
 }
 
 async function loadTrain() {
-  const r = await api("GET", q("/api/train/run"));
+  let r = await api("GET", qb("/api/train/run"));
   if (!r.ok) return;
+  // A run for this profile is going on another model: follow it.
+  if (r.data.running_base && r.data.running_base !== (trainBase || r.data.bases?.[0]?.key)) {
+    trainBase = r.data.running_base;
+    $("trainBase").value = trainBase;
+    r = await api("GET", qb("/api/train/run"));
+    if (!r.ok) return;
+  }
   renderTrain(r.data);
   clearTimeout(trainTimer);
   if (r.data.state === "running") trainTimer = setTimeout(loadTrain, 1500);
 }
 
+$("trainBase").onchange = () => { trainBase = $("trainBase").value; loadTrain(); };
 $("trainBtn").onclick = async () => {
-  const r = await api("POST", "/api/train/run", {profile});
+  trainBase = $("trainBase").value || null;
+  const r = await api("POST", "/api/train/run", {profile, base: trainBase || undefined});
   if (!r.ok) $("trainHint").textContent = r.data.error || "Couldn't start training.";
   loadTrain();
 };

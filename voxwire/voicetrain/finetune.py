@@ -1,4 +1,4 @@
-"""Fine-tune Parakeet on one speaker's recordings (a voice-training profile).
+"""Fine-tune Parakeet (or Whisper) on one speaker's recordings (a voice-training profile).
 
 Runs on a machine with an NVIDIA GPU and the `[train]` extra installed
 (docs/voice-training.md):
@@ -17,6 +17,10 @@ What it does, in order:
   5. fine-tunes once more on every clip, saves model/<name>.nemo, converts it
      to model-mlx/ (what the Mac app loads, via `voicetrain.nemo_to_mlx`), and
      writes report.json.
+
+`--base whisper-large-v3` trains Whisper instead: the same steps, run by
+`voicetrain.whisper_train` with Hugging Face transformers, written to
+<profile_dir>/whisper-large-v3/ (`stt.models.trained_dir`).
 
 `--folds 0` is the older single split: train on the manifest's "train" clips,
 score on its "test" clips. With a few minutes of speech that test set is a
@@ -48,7 +52,7 @@ from pathlib import Path
 
 import numpy as np
 
-from stt.models import TRAIN_BASES
+from stt.models import MODELS, TRAIN_BASES
 from voicetrain import publish
 
 MANIFEST = "manifest.jsonl"
@@ -446,6 +450,11 @@ def estimate_static_gb(total_params: int, trainable_params: int) -> float:
     return (4 * total_params + 12 * trainable_params) / 1e9
 
 
+def is_whisper(base: str) -> bool:
+    """Is `base` a Whisper training base (trained by voicetrain.whisper_train)?"""
+    return base in TRAIN_BASES and MODELS[base].engine == "whisper"
+
+
 def resolve_base(base: str) -> tuple[str, bool]:
     """(what to load, is_local_file) for --base: a TRAIN_BASES key or a .nemo path."""
     if base in TRAIN_BASES:
@@ -459,8 +468,8 @@ def resolve_base(base: str) -> tuple[str, bool]:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         prog="python -m voicetrain.finetune",
-        description="Fine-tune Parakeet on a voice-training profile; writes model/, model-mlx/ "
-                    "and report.json into the profile folder.")
+        description="Fine-tune Parakeet or Whisper on a voice-training profile; writes model-mlx/ "
+                    "and report.json into the profile folder (Whisper: into <profile>/<base>/).")
     ap.add_argument("profile_dir", type=Path, help="folder holding manifest.jsonl and clips/")
     ap.add_argument("--base", default=DEFAULT_BASE,
                     help=f"base model: {', '.join(TRAIN_BASES)} or a .nemo path (default {DEFAULT_BASE})")
@@ -482,10 +491,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--lora-rank", type=int, default=16, help="LoRA rank (default %(default)s)")
     ap.add_argument("--lora-alpha", type=float, default=32.0, help="LoRA scale numerator (default %(default)g)")
     ap.add_argument("--lr", type=float, default=None,
-                    help=f"peak learning rate (default {DEFAULT_LR:g} full, {LORA_LR:g} lora)")
-    ap.add_argument("--batch-size", type=int, default=DEFAULT_BATCH, help="clips per forward pass (default %(default)s)")
-    ap.add_argument("--accumulate", type=int, default=DEFAULT_ACCUMULATE,
-                    help="batches per optimizer step (default %(default)s)")
+                    help=f"peak learning rate (default {DEFAULT_LR:g} full, {LORA_LR:g} lora; "
+                         "Whisper: see voicetrain/whisper_train.py)")
+    ap.add_argument("--batch-size", type=int, default=None,
+                    help=f"clips per forward pass (default {DEFAULT_BATCH}; Whisper 4)")
+    ap.add_argument("--accumulate", type=int, default=None,
+                    help=f"batches per optimizer step (default {DEFAULT_ACCUMULATE}; Whisper 2)")
+    ap.add_argument("--lora-decoder", action="store_true",
+                    help="Whisper only: LoRA on the decoder's layers too (off: the decoder is "
+                         "Whisper's language model, and a few hundred prompts would teach it those sentences)")
+    ap.add_argument("--no-grad-checkpoint", dest="grad_checkpoint", action="store_false",
+                    help="Whisper only: keep every activation instead of recomputing them in the "
+                         "backward pass (faster, needs more GPU memory)")
     ap.add_argument("--freeze-layers", type=int, default=None,
                     help=f"--method full only: freeze the lower N encoder layers + subsampling "
                          f"(default {DEFAULT_FREEZE_LAYERS}; 0 trains all)")
@@ -499,6 +516,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--workers", type=int, default=2, help="data-loader workers (default %(default)s)")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args(argv)
+    whisper = is_whisper(args.base)
+    if whisper:
+        from voicetrain import whisper_train as wt
+        if args.method != "lora":
+            ap.error("Whisper trains with --method lora only")
+    if args.batch_size is None:
+        args.batch_size = wt.BATCH if whisper else DEFAULT_BATCH
+    if args.accumulate is None:
+        args.accumulate = wt.ACCUMULATE if whisper else DEFAULT_ACCUMULATE
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", args.name):
         ap.error("--name: letters, digits, '.', '-' or '_' (it becomes a file name)")
     for flag in ("batch_size", "accumulate"):
@@ -511,7 +537,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     if args.cv_only and not args.folds:
         ap.error("--cv-only needs --folds of 2 or more")
     if args.lr is None:
-        args.lr = LORA_LR if args.method == "lora" else DEFAULT_LR
+        args.lr = wt.LORA_LR if whisper else LORA_LR if args.method == "lora" else DEFAULT_LR
     if not args.lr > 0:
         ap.error("--lr must be positive")
     if args.lora_rank < 1:
@@ -784,6 +810,9 @@ def _remove_lora(wrapped: list) -> None:
 
 
 def train(args: argparse.Namespace) -> dict:
+    if is_whisper(args.base):
+        from voicetrain import whisper_train
+        return whisper_train.train(args)
     profile = args.profile_dir.resolve()
     clips = load_manifest(profile)
     folds = args.folds

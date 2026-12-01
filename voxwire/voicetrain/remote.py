@@ -10,7 +10,8 @@ copy-back steps in docs/voice-training.md. It does four things:
      always run the same version;
   2. sends the profile's manifest and clips;
   3. runs `voicetrain.finetune` there and relays its log;
-  4. brings back model-mlx/ and report.json, and swaps them into the profile.
+  4. brings back model-mlx/ and report.json, and swaps them into the profile
+     (for a Whisper base, into the profile's <base>/ folder: stt.models.trained_dir).
      A model already there is replaced only by one whose cross-check says
      "better": a run that isn't clearly better leaves the model you have (and
      may be using) as it was, and its report is kept as last-run.json.
@@ -50,6 +51,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+from stt.models import FIRST_TRAIN_BASE, MLX_WEIGHTS, MODELS, TRAIN_BASES, trained_dir
 from voicetrain import dataset, publish
 
 CONFIG_FILE = "train-host.json"
@@ -294,8 +296,9 @@ def _remote_lock(host: Host, prof: str, keep: tuple[str, ...] = ()):
 
 
 def run(profile: dataset.Profile, host: Host, trainer_args: list[str] | None = None,
-        on_line=None, on_stage=None) -> dict:
-    """Train `profile` on `host` and install the result. Returns the report.
+        on_line=None, on_stage=None, base: str = FIRST_TRAIN_BASE) -> dict:
+    """Train `profile` on `host` from `base` (a stt.models.TRAIN_BASES key) and
+    install the result. Returns the report.
 
     `on_stage(name)` is called as each step starts ("check", "send", "train",
     "fetch"), `on_line(text)` for every line the trainer prints.
@@ -305,15 +308,23 @@ def run(profile: dataset.Profile, host: Host, trainer_args: list[str] | None = N
     if "--cv-only" in (trainer_args or []):
         raise RemoteError("--cv-only saves no model to bring back: run it on the training "
                           "machine itself (docs/voice-training.md)")
-    base = host.dir.rstrip("/")
+    if base not in TRAIN_BASES:
+        raise RemoteError(f"{base!r} is not a model voice training knows ({', '.join(TRAIN_BASES)})")
+    if any(a == "--base" or a.startswith("--base=") for a in (trainer_args or [])):
+        raise RemoteError("name the model to train with base (--base before the --), not as a trainer option")
+    # The trainer's own default is the first base, so its command line (and
+    # where it writes) is unchanged for it.
+    trainer_args = list(trainer_args or []) + ([] if base == FIRST_TRAIN_BASE else ["--base", base])
+    sub = trained_dir(Path("."), base).as_posix()          # "." or the base's folder
+    top = host.dir.rstrip("/")
     # The trainer's code goes into a folder of this run's own: a run for
     # another profile can't replace it while this one starts. Folders left by
     # runs that died are cleared after LOCK_STALE_MINUTES.
-    code, prof = f"{base}/code/{secrets.token_hex(6)}", f"{base}/profiles/{profile.name}"
+    code, prof = f"{top}/code/{secrets.token_hex(6)}", f"{top}/profiles/{profile.name}"
     python = host.python_path
 
     stage("check")
-    _run(host, f"umask 077; mkdir -p {_q(code)} {_q(prof)}; find {_q(base + '/code')} -mindepth 1 "
+    _run(host, f"umask 077; mkdir -p {_q(code)} {_q(prof)}; find {_q(top + '/code')} -mindepth 1 "
                f"-maxdepth 1 -mmin +{LOCK_STALE_MINUTES} -exec rm -rf {{}} + 2>/dev/null; true",
          "reaching the training machine")
     try:
@@ -369,16 +380,19 @@ def run(profile: dataset.Profile, host: Host, trainer_args: list[str] | None = N
             incoming = Path(tempfile.mkdtemp(prefix=".incoming-", dir=profile.dir))
             try:
                 # -h: on the training machine model-mlx is a link to its current version.
-                _fetch(host, f"cd {_q(prof)} && tar chf - model-mlx report.json", incoming)
+                _fetch(host, f"cd {_q(prof + '/' + sub)} && tar chf - model-mlx report.json", incoming)
                 model, report_path = incoming / "model-mlx", incoming / "report.json"
-                if not (model / "config.json").is_file() or not (model / "model.safetensors").is_file():
+                weights = MLX_WEIGHTS[MODELS[base].engine]
+                if not (model / "config.json").is_file() or not (model / weights).is_file():
                     raise RemoteError("the training machine returned no converted model")
                 report = json.loads(report_path.read_text(encoding="utf-8"))
-                live = profile.dir / "model-mlx"
+                home = trained_dir(profile.dir, base)
+                home.mkdir(exist_ok=True)
+                live = home / "model-mlx"
                 if live.exists() and report.get("verdict") != "better":
                     # Keep the model there: it may be the one dictation uses.
                     report["installed"] = False
-                    dataset._write_atomic(profile.dir / LAST_RUN,
+                    dataset._write_atomic(home / LAST_RUN,
                                           json.dumps(report, indent=2, ensure_ascii=False) + "\n")
                     say(f"[voicetrain] not clearly better ({report.get('verdict')}): kept the model you have")
                     stage("done")
@@ -391,7 +405,7 @@ def run(profile: dataset.Profile, host: Host, trainer_args: list[str] | None = N
                 # (which gets its own report first if it predates versions), so
                 # nothing is left to do after the switch.
                 dataset._write_atomic(model / "report.json", json.dumps(report, indent=2, ensure_ascii=False) + "\n")
-                link = profile.dir / "report.json"
+                link = home / "report.json"
                 if live.exists():
                     if not (live / "report.json").is_file() and link.is_file() and not link.is_symlink():
                         dataset._write_atomic(live / "report.json", link.read_text(encoding="utf-8"))
@@ -403,7 +417,7 @@ def run(profile: dataset.Profile, host: Host, trainer_args: list[str] | None = N
                         publish.link(link, "model-mlx/report.json")
                     except OSError:
                         pass        # a first model: its scores are read from inside it anyway
-                (profile.dir / LAST_RUN).unlink(missing_ok=True)
+                (home / LAST_RUN).unlink(missing_ok=True)
             except (OSError, ValueError) as exc:
                 raise RemoteError(f"installing the model failed: {exc}") from None
             finally:
@@ -429,22 +443,23 @@ class Job:
         self.error = ""
         self.report: dict | None = None
         self.profile = ""
+        self.base = ""
 
     def status(self) -> dict:
         with self._lock:
-            return {"state": self.state, "stage": self.stage, "profile": self.profile,
+            return {"state": self.state, "stage": self.stage, "profile": self.profile, "base": self.base,
                     "lines": self.lines[-30:], "progress": self.progress[-10:],
                     "error": self.error, "report": self.report}
 
     def start(self, profile: dataset.Profile, host: Host, trainer_args: list[str] | None = None,
-              on_done=None, runner=None) -> bool:
+              on_done=None, runner=None, base: str = FIRST_TRAIN_BASE) -> bool:
         """Start a run; False if one is already going."""
         runner = runner or run
         with self._lock:
             if self.state == "running":
                 return False
             self.state, self.stage, self.lines, self.error = "running", "check", [], ""
-            self.progress, self.report, self.profile = [], None, profile.name
+            self.progress, self.report, self.profile, self.base = [], None, profile.name, base
 
         def line(text: str) -> None:
             with self._lock:
@@ -460,7 +475,7 @@ class Job:
 
         def work() -> None:
             try:
-                report = runner(profile, host, trainer_args, on_line=line, on_stage=stage)
+                report = runner(profile, host, trainer_args, on_line=line, on_stage=stage, base=base)
             except Exception as exc:                 # shown on the page, never raised into the server
                 with self._lock:
                     self.state = "error"
@@ -479,6 +494,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m voicetrain.remote", description=__doc__.split("\n\n")[0])
     ap.add_argument("--profile", default=dataset.DEFAULT_PROFILE)
     ap.add_argument("--data-dir", type=Path, default=None, help="where profiles live (default: voice-data/)")
+    ap.add_argument("--base", default=FIRST_TRAIN_BASE, choices=list(TRAIN_BASES),
+                    help="the model to train (default %(default)s)")
     ap.add_argument("trainer_args", nargs="*", help="options passed to voicetrain.finetune (after --)")
     args = ap.parse_args(argv)
     try:
@@ -488,7 +505,7 @@ def main(argv: list[str] | None = None) -> int:
             raise RemoteError("no training machine is set: export VOXWIRE_TRAIN_HOST "
                               f"(or write {CONFIG_FILE} in the data folder)")
         report = run(profile, host, args.trainer_args, on_line=print,
-                     on_stage=lambda s: print(f"[remote] {s}", flush=True))
+                     on_stage=lambda s: print(f"[remote] {s}", flush=True), base=args.base)
     except (RemoteError, ValueError) as exc:
         print(f"remote: {exc}", file=sys.stderr)
         return 2
