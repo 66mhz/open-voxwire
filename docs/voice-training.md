@@ -159,8 +159,9 @@ labeled with it, and used only if you pick it. Dictation reloads a model whose
 files changed on disk, however they were replaced. One run per profile goes at a
 time, on the Mac and on the training machine: a second one (the page and the
 command line, say) is refused until the first has finished. A run renews its
-lock every two minutes while it waits in a queue or trains; a lock not renewed
-for an hour is from a run that died, and is cleared. Trainer options go after
+lock every two minutes from upload to install (the training machine renews it
+too while the trainer waits in a queue or trains, in case the Mac sleeps); a
+lock not renewed for an hour is from a run that died, and is cleared. Trainer options go after
 `--`, for example `python -m voicetrain.remote -- --steps 60`.
 
 | Setting | Meaning |

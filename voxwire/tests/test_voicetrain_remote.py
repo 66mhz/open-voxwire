@@ -8,6 +8,7 @@ runs."""
 import json
 import os
 import stat
+import subprocess
 import sys
 import time
 
@@ -376,3 +377,51 @@ exec "$@"
     before, after = (float(x) for x in marks.read_text().split())
     assert after > before                                   # renewed while it waited
     assert not (home / "vt" / "profiles" / "me.lock").exists()
+
+
+def test_the_lock_stays_alive_while_the_model_comes_back(rig, monkeypatch):
+    # The trainer's own renewal ends with training; fetching a 2.5 GB model
+    # can take a while, and the lock must not look abandoned meanwhile.
+    prof, host, home = rig
+    monkeypatch.setattr(remote, "HEARTBEAT_SECONDS", 1)
+    lock = home / "vt" / "profiles" / "me.lock"
+    marks, real_fetch = [], remote._fetch
+
+    def slow_fetch(h, command, dest):
+        marks.append(lock.stat().st_mtime)
+        time.sleep(2.5)
+        marks.append(lock.stat().st_mtime)
+        return real_fetch(h, command, dest)
+
+    monkeypatch.setattr(remote, "_fetch", slow_fetch)
+    remote.run(prof, host)
+    assert marks[1] > marks[0]                               # renewed during the fetch
+    assert not lock.exists()
+
+
+def test_a_renewal_left_behind_by_an_exec_wrapper_never_brings_the_lock_back(rig, monkeypatch):
+    # `exec` in the wrap command replaces the shell, so its EXIT trap never
+    # runs and the training machine's renewal outlives the trainer.
+    prof, host, home = rig
+    monkeypatch.setattr(remote, "HEARTBEAT_SECONDS", 1)
+    remote.run(prof, remote.Host(host.host, host.dir, wrap="exec", ssh=host.ssh))
+    time.sleep(2.5)                                          # past the next beat
+    lock = home / "vt" / "profiles" / "me.lock"
+    assert not lock.exists() and not lock.is_symlink()       # not made again, as a file or anything
+    remote.run(prof, host)                                   # and the next run is not kept out
+
+
+def test_a_renewal_touches_only_a_lock_this_run_still_owns(tmp_path):
+    lock = tmp_path / "me.lock"
+    renew = remote._renew(str(lock), "abc123", (str(tmp_path / "code"),))
+    subprocess.run(["sh", "-c", renew])                       # released: nothing is made
+    assert not lock.exists() and not (tmp_path / "code").exists()
+    lock.mkdir()
+    (lock / "owner").write_text("someone-else\n")
+    old = time.time() - 3600
+    os.utime(lock, (old, old))
+    subprocess.run(["sh", "-c", renew])                       # another run's: left alone
+    assert lock.stat().st_mtime == pytest.approx(old, abs=1)
+    (lock / "owner").write_text("abc123\n")
+    subprocess.run(["sh", "-c", renew])
+    assert lock.stat().st_mtime > old + 60                   # ours: renewed

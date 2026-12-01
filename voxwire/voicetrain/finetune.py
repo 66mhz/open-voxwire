@@ -1047,29 +1047,53 @@ def train(args: argparse.Namespace) -> dict:
 def save_and_publish(model, profile: Path, name: str, report: dict) -> dict:
     """Save this run's checkpoint and make it the profile's model, with its report.
 
-    The run saves to a checkpoint of its own and converts from that file, so
-    the Mac model always holds the weights its report scored, whatever another
-    run is doing. Promotion (the Mac model with the report inside its version
-    folder, the report.json link, and model/<name>.nemo) takes turns per
-    profile and name: two runs at once end with one run's set, never a mix.
-    On any failure the run's checkpoint is removed and the installed model is
-    left as it was."""
+    The run saves to a checkpoint of its own, so no other run can change it.
+    Promotion takes turns per profile and name and switches the Mac model
+    last: model/<name>.nemo first (the one it replaces kept, to put back),
+    then the report.json link, then the Mac model with this run's report
+    inside its version folder, in one step (voicetrain.publish). Two runs at
+    once end with one run's set, never a mix, and a failure at any point
+    leaves the checkpoint, the Mac model and its scores as they were."""
     from voicetrain import nemo_to_mlx
 
     out_dir = profile / MODEL_DIR
     out_dir.mkdir(exist_ok=True)
-    nemo_path = out_dir / f"{name}.nemo"
-    run_nemo = out_dir / f".{name}.nemo.{os.getpid()}-{time.time_ns()}.tmp"
+    nemo_path, live, link = out_dir / f"{name}.nemo", profile / MLX_DIR, profile / REPORT
+    stamp = f"{os.getpid()}-{time.time_ns()}"
+    run_nemo, previous = out_dir / f".{name}.nemo.{stamp}.tmp", out_dir / f".{name}.nemo.{stamp}.prev"
     try:
         model.save_to(str(run_nemo))
         with publish.one_at_a_time(nemo_path):
-            summary = nemo_to_mlx.convert(run_nemo, profile / MLX_DIR, extra={
-                REPORT: json.dumps(report, indent=2, ensure_ascii=False) + "\n"})
-            publish.link(profile / REPORT, f"{MLX_DIR}/{REPORT}")
+            had = nemo_path.exists()
+            if had:
+                os.link(nemo_path, previous)
             os.replace(run_nemo, nemo_path)
+            try:
+                if live.exists():
+                    # The link points into whichever model is live, so it can be
+                    # made before the switch; a model from before versions gets
+                    # its own copy of its report first.
+                    if not (live / REPORT).is_file() and link.is_file() and not link.is_symlink():
+                        _write_json_atomic(live / REPORT, json.loads(link.read_text(encoding="utf-8")))
+                    publish.link(link, f"{MLX_DIR}/{REPORT}")
+                summary = nemo_to_mlx.convert(nemo_path, live, extra={
+                    REPORT: json.dumps(report, indent=2, ensure_ascii=False) + "\n"})
+            except BaseException:
+                if had:
+                    os.replace(previous, nemo_path)
+                else:
+                    nemo_path.unlink(missing_ok=True)
+                raise
     finally:
         run_nemo.unlink(missing_ok=True)
+        previous.unlink(missing_ok=True)
+    if not link.is_symlink():
+        try:
+            publish.link(link, f"{MLX_DIR}/{REPORT}")
+        except OSError:
+            pass        # a first model: its scores are read from inside it anyway
     return summary
+
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)

@@ -219,11 +219,20 @@ def _fetch(host: Host, command: str, dest: Path) -> None:
         raise RemoteError(f"fetching the model failed: {' / '.join(err) or f'exit {proc.returncode}'}")
 
 
-# A run renews its lock and its code folder every HEARTBEAT_SECONDS while the
-# trainer waits in a queue or trains; one not renewed for LOCK_STALE_MINUTES
-# is from a run that died, and is cleared.
+# A run renews its lock and its code folder every HEARTBEAT_SECONDS from the
+# moment it takes the lock until it lets go (upload, queue, training, fetch,
+# install); one not renewed for LOCK_STALE_MINUTES is from a run that died,
+# and is cleared.
 HEARTBEAT_SECONDS = 120
 LOCK_STALE_MINUTES = 60
+
+
+def _renew(lock: str, token: str, paths: tuple[str, ...] = ()) -> str:
+    """The remote command that renews `lock` (and `paths`) while this run owns
+    it. It only touches what exists (-c): once the lock is released or taken
+    by another run, a late renewal changes nothing."""
+    q = _q(lock)
+    return f"[ \"$(cat {q}/owner 2>/dev/null)\" = {token} ] && touch -c {q} {' '.join(_q(p) for p in paths)}"
 
 
 @contextlib.contextmanager
@@ -248,10 +257,11 @@ def lock_dir(prof: str) -> str:
 
 
 @contextlib.contextmanager
-def _remote_lock(host: Host, prof: str):
+def _remote_lock(host: Host, prof: str, keep: tuple[str, ...] = ()):
     """One run per profile on the training machine, wherever it was started: a
     lock folder made by mkdir (atomic), owned by this run, removed at the end.
-    The run renews it while it trains (see `run`); one not renewed for
+    Yields the owner token. While it is held, this process renews the lock and
+    the `keep` folders every HEARTBEAT_SECONDS; one not renewed for
     LOCK_STALE_MINUTES is from a run that died, and is cleared."""
     q, token = _q(lock_dir(prof)), secrets.token_hex(8)
     out = _run(host, f"umask 077; if [ -d {q} ] && [ -n \"$(find {q} -maxdepth 0 -mmin +{LOCK_STALE_MINUTES})\" ]; "
@@ -260,9 +270,22 @@ def _remote_lock(host: Host, prof: str):
     if out.strip() != "taken":
         raise RemoteError("another training run for this profile is going on the training machine; "
                           "try again when it has finished")
+    renew, stop = _renew(lock_dir(prof), token, keep), threading.Event()
+
+    def beat() -> None:
+        while not stop.wait(HEARTBEAT_SECONDS):
+            try:
+                _run(host, renew, "renewing the training machine's lock")
+            except RemoteError:
+                pass        # one missed beat is fine: the lock goes stale only after LOCK_STALE_MINUTES
+
+    heart = threading.Thread(target=beat, name="voicetrain-lock-heartbeat", daemon=True)
+    heart.start()
     try:
-        yield
+        yield token
     finally:
+        stop.set()
+        heart.join(timeout=30)
         try:
             _run(host, f"[ \"$(cat {q}/owner 2>/dev/null)\" = {token} ] && rm -rf {q}; true",
                  "releasing the training machine's lock")
@@ -305,7 +328,7 @@ def run(profile: dataset.Profile, host: Host, trainer_args: list[str] | None = N
     # One run per profile at a time, here and on the training machine, from
     # upload to install: two runs would share the files there and here.
     try:
-        with _local_lock(profile), _remote_lock(host, prof):
+        with _local_lock(profile), _remote_lock(host, prof, keep=(code,)) as token:
             stage("send")
             frozen = Path(tempfile.mkdtemp(prefix=".snapshot-", dir=profile.dir))
             try:
@@ -321,9 +344,13 @@ def run(profile: dataset.Profile, host: Host, trainer_args: list[str] | None = N
             stage("train")
             args = " ".join(shlex.quote(a) for a in (trainer_args or []))
             # While the trainer waits in a queue (the wrap command) or trains,
-            # a heartbeat renews the lock and this run's code folder, so no
-            # other run takes them for a dead run's leftovers.
-            beat = (f"( while sleep {HEARTBEAT_SECONDS}; do touch {_q(lock_dir(prof))} {_q(code)}; done ) "
+            # the training machine renews the lock and this run's code folder
+            # itself too, so a sleeping Mac doesn't let them look abandoned.
+            # The renewal lives exactly as long as this shell's process ($$,
+            # which an `exec` in the wrap command keeps) and stops when the
+            # lock is no longer this run's, so it can never outlive the run.
+            beat = (f"( while sleep {HEARTBEAT_SECONDS}; do kill -0 $$ 2>/dev/null && "
+                    f"{_renew(lock_dir(prof), token, (code,))} || exit 0; done ) "
                     "</dev/null >/dev/null 2>&1 & beat=$!; trap 'kill $beat 2>/dev/null' EXIT; ")
             command = (f"cd {_q(code)} || exit 3; {beat}{host.wrap + ' ' if host.wrap else ''}"
                        f"{_q(python)} -u -m voicetrain.finetune {_q(prof)} {args}").strip()
