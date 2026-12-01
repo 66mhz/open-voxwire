@@ -57,8 +57,9 @@ def link(path: Path, target: str) -> None:
 
 
 @contextlib.contextmanager
-def _one_at_a_time(live: Path):
-    """Wait for any other publication to `live` to finish (an advisory lock)."""
+def one_at_a_time(live: Path):
+    """Wait for any other publication to `live` to finish (an advisory lock on
+    .<name>.lock beside it). Not re-entrant: never nest two for one path."""
     try:
         import fcntl
     except ImportError:                       # Windows: no flock; one process publishes
@@ -74,7 +75,7 @@ def publish(staged: Path, live: Path, keep: int = 1) -> Path:
     Returns the version folder it became. On any failure `live` is left as it
     was and `staged` is gone; `keep` earlier versions are kept, older removed."""
     staged, live = Path(staged), Path(live)
-    with _one_at_a_time(live):
+    with one_at_a_time(live):
         version = live.parent / f".{live.name}.v{time.time_ns()}"
         staged.rename(version)
         legacy = None

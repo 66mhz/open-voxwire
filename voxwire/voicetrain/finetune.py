@@ -810,8 +810,6 @@ def train(args: argparse.Namespace) -> dict:
     from nemo.collections.asr.models import ASRModel
     from omegaconf import OmegaConf, open_dict
 
-    from voicetrain import nemo_to_mlx
-
     if args.device == "cuda" and not torch.cuda.is_available():
         raise TrainingDataError("--device cuda but torch sees no CUDA GPU (a CPU smoke test: --device cpu)")
     cuda = args.device == "cuda"
@@ -1032,21 +1030,11 @@ def train(args: argparse.Namespace) -> dict:
         for ds in ("train_ds", "validation_ds", "test_ds"):
             if ds in model.cfg and model.cfg[ds] is not None:
                 model.cfg[ds].manifest_filepath = None
-    out_dir = profile / MODEL_DIR
-    out_dir.mkdir(exist_ok=True)
-    nemo_path = out_dir / f"{args.name}.nemo"
-    tmp_nemo = out_dir / f".{args.name}.nemo.tmp"
-    model.save_to(str(tmp_nemo))
-    os.replace(tmp_nemo, nemo_path)
-    _log(f"saved {nemo_path}")
-    # The report goes into the model's own version folder, and report.json is
-    # a link into it: the weights and their scores change in one switch.
-    report.update({"nemo": f"{MODEL_DIR}/{nemo_path.name}", "mlx_dir": MLX_DIR,
+    report.update({"nemo": f"{MODEL_DIR}/{args.name}.nemo", "mlx_dir": MLX_DIR,
                    "total_seconds": round(time.time() - t_run, 1)})
-    summary = nemo_to_mlx.convert(nemo_path, profile / MLX_DIR, extra={
-        REPORT: json.dumps(report, indent=2, ensure_ascii=False) + "\n"})
+    summary = save_and_publish(model, profile, args.name, report)
+    _log(f"saved {profile / report['nemo']}")
     _log(f"converted for the Mac: {summary['out_dir']} ({summary['tensors']} tensors)")
-    publish.link(profile / REPORT, f"{MLX_DIR}/{REPORT}")
     _log(f"wrote {profile / REPORT}")
     if result["verdict"] != "better":
         _log("the tuned model is NOT clearly better than the base on clips it did not train on "
@@ -1054,6 +1042,34 @@ def train(args: argparse.Namespace) -> dict:
              "keep using the base and record more")
     return report
 
+
+
+def save_and_publish(model, profile: Path, name: str, report: dict) -> dict:
+    """Save this run's checkpoint and make it the profile's model, with its report.
+
+    The run saves to a checkpoint of its own and converts from that file, so
+    the Mac model always holds the weights its report scored, whatever another
+    run is doing. Promotion (the Mac model with the report inside its version
+    folder, the report.json link, and model/<name>.nemo) takes turns per
+    profile and name: two runs at once end with one run's set, never a mix.
+    On any failure the run's checkpoint is removed and the installed model is
+    left as it was."""
+    from voicetrain import nemo_to_mlx
+
+    out_dir = profile / MODEL_DIR
+    out_dir.mkdir(exist_ok=True)
+    nemo_path = out_dir / f"{name}.nemo"
+    run_nemo = out_dir / f".{name}.nemo.{os.getpid()}-{time.time_ns()}.tmp"
+    try:
+        model.save_to(str(run_nemo))
+        with publish.one_at_a_time(nemo_path):
+            summary = nemo_to_mlx.convert(run_nemo, profile / MLX_DIR, extra={
+                REPORT: json.dumps(report, indent=2, ensure_ascii=False) + "\n"})
+            publish.link(profile / REPORT, f"{MLX_DIR}/{REPORT}")
+            os.replace(run_nemo, nemo_path)
+    finally:
+        run_nemo.unlink(missing_ok=True)
+    return summary
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)

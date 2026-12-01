@@ -9,6 +9,7 @@ CPU fallback TDT loss is checked against brute force when torch is installed.
 import importlib.util
 import json
 import math
+import time
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,7 @@ import soundfile as sf
 from stt.models import TRAIN_BASES
 from voicetrain import dataset as vd
 from voicetrain import finetune as ft
+from voicetrain import nemo_to_mlx as n2m
 
 SR = ft.SAMPLE_RATE
 
@@ -414,3 +416,83 @@ def test_a_month_date_scores_the_same_in_any_case_and_lands_in_one_fold():
     a = ft.Clip("a", Path("a.wav"), "Ship it by March 21.", "train", 2.0)
     b = ft.Clip("b", Path("b.wav"), "ship it by march 21", "train", 2.0)
     assert ft.fold_assignments([a, b], 5)["a"] == ft.fold_assignments([a, b], 5)["b"]
+
+
+# ── saving: each run's own checkpoint, promotion takes turns ────────────────
+class _Saves:
+    """A stand-in model whose checkpoint is just its own label."""
+    def __init__(self, label):
+        self.label = label
+
+    def save_to(self, path):
+        Path(path).write_text(self.label)
+
+
+def test_a_run_converts_its_own_checkpoint_and_then_installs_it(tmp_path, monkeypatch):
+    seen = []
+
+    def convert(nemo_path, out_dir, extra=None):
+        seen.append((Path(nemo_path).name, Path(nemo_path).read_text(), json.loads(extra[ft.REPORT])))
+        return {"out_dir": str(out_dir), "tensors": 1}
+
+    monkeypatch.setattr(n2m, "convert", convert)
+    monkeypatch.setattr(ft.publish, "link", lambda path, target: None)
+    ft.save_and_publish(_Saves("run A"), tmp_path, "parakeet-v2-voice", {"run": "A"})
+    (name, weights, report), = seen
+    assert name != "parakeet-v2-voice.nemo" and name.endswith(".tmp")      # never the shared file
+    assert (weights, report) == ("run A", {"run": "A"})
+    model_dir = tmp_path / ft.MODEL_DIR
+    assert (model_dir / "parakeet-v2-voice.nemo").read_text() == "run A"
+    assert not list(model_dir.glob("*.tmp"))
+
+
+def test_a_failed_conversion_leaves_the_installed_checkpoint_alone(tmp_path, monkeypatch):
+    model_dir = tmp_path / ft.MODEL_DIR
+    model_dir.mkdir()
+    (model_dir / "v.nemo").write_text("installed")
+
+    def broken(*a, **k):
+        raise ValueError("bad tensor")
+
+    monkeypatch.setattr(n2m, "convert", broken)
+    with pytest.raises(ValueError):
+        ft.save_and_publish(_Saves("new"), tmp_path, "v", {})
+    assert (model_dir / "v.nemo").read_text() == "installed"
+    assert not list(model_dir.glob("*.tmp"))
+
+
+def test_two_runs_at_once_take_turns_and_end_with_one_runs_set(tmp_path, monkeypatch):
+    import threading
+
+    inside, most, mlx = [0], [0], {}
+    guard = threading.Lock()
+
+    def convert(nemo_path, out_dir, extra=None):
+        with guard:
+            inside[0] += 1
+            most[0] = max(most[0], inside[0])
+        weights = Path(nemo_path).read_text()
+        time.sleep(0.2)                               # long enough for the other run to arrive
+        assert json.loads(extra[ft.REPORT])["run"] == weights   # this run's weights, this run's report
+        mlx["weights"] = weights
+        with guard:
+            inside[0] -= 1
+        return {"out_dir": str(out_dir), "tensors": 1}
+
+    monkeypatch.setattr(n2m, "convert", convert)
+    monkeypatch.setattr(ft.publish, "link", lambda path, target: None)
+    errors = []
+
+    def run(label):
+        try:
+            ft.save_and_publish(_Saves(label), tmp_path, "v", {"run": label})
+        except BaseException as exc:                  # surfaced below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=run, args=(x,)) for x in ("A", "B")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert not errors and most[0] == 1
+    assert (tmp_path / ft.MODEL_DIR / "v.nemo").read_text() == mlx["weights"]
