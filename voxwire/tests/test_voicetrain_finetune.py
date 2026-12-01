@@ -9,6 +9,7 @@ CPU fallback TDT loss is checked against brute force when torch is installed.
 import importlib.util
 import json
 import math
+import os
 import time
 from pathlib import Path
 
@@ -438,9 +439,8 @@ def test_a_run_converts_its_own_checkpoint_and_then_installs_it(tmp_path, monkey
     monkeypatch.setattr(n2m, "convert", convert)
     monkeypatch.setattr(ft.publish, "link", lambda path, target: None)
     ft.save_and_publish(_Saves("run A"), tmp_path, "parakeet-v2-voice", {"run": "A"})
-    (name, weights, report), = seen
-    assert name != "parakeet-v2-voice.nemo" and name.endswith(".tmp")      # never the shared file
-    assert (weights, report) == ("run A", {"run": "A"})
+    (_, weights, report), = seen
+    assert (weights, report) == ("run A", {"run": "A"})                 # this run's weights, this run's scores
     model_dir = tmp_path / ft.MODEL_DIR
     assert (model_dir / "parakeet-v2-voice.nemo").read_text() == "run A"
     assert not list(model_dir.glob("*.tmp"))
@@ -458,7 +458,7 @@ def test_a_failed_conversion_leaves_the_installed_checkpoint_alone(tmp_path, mon
     with pytest.raises(ValueError):
         ft.save_and_publish(_Saves("new"), tmp_path, "v", {})
     assert (model_dir / "v.nemo").read_text() == "installed"
-    assert not list(model_dir.glob("*.tmp"))
+    assert not [p for p in model_dir.glob(".v.nemo.*") if p.suffix in (".tmp", ".prev")]
 
 
 def test_two_runs_at_once_take_turns_and_end_with_one_runs_set(tmp_path, monkeypatch):
@@ -496,3 +496,80 @@ def test_two_runs_at_once_take_turns_and_end_with_one_runs_set(tmp_path, monkeyp
         t.join()
     assert not errors and most[0] == 1
     assert (tmp_path / ft.MODEL_DIR / "v.nemo").read_text() == mlx["weights"]
+
+
+def _installed(tmp_path, legacy=False):
+    """A profile with a model in use: a checkpoint, a Mac model and its report."""
+    model_dir = tmp_path / ft.MODEL_DIR
+    model_dir.mkdir()
+    (model_dir / "v.nemo").write_text("installed")
+    if legacy:                                    # from before versions: a plain folder
+        (tmp_path / ft.MLX_DIR).mkdir()
+        (tmp_path / ft.MLX_DIR / "model.safetensors").write_text("installed")
+        (tmp_path / ft.REPORT).write_text('{"run": "installed"}')
+    else:
+        stage = tmp_path / "stage"
+        stage.mkdir()
+        (stage / "model.safetensors").write_text("installed")
+        (stage / ft.REPORT).write_text('{"run": "installed"}')
+        ft.publish.publish(stage, tmp_path / ft.MLX_DIR)
+        ft.publish.link(tmp_path / ft.REPORT, f"{ft.MLX_DIR}/{ft.REPORT}")
+    return model_dir
+
+
+def _publishing_convert(nemo_path, out_dir, extra=None):
+    """Stands in for nemo_to_mlx.convert: publishes the checkpoint's 'weights'
+    with the report inside, the way write_mlx_dir does."""
+    stage = Path(out_dir).parent / f".stage-{time.time_ns()}"
+    stage.mkdir()
+    (stage / "model.safetensors").write_text(Path(nemo_path).read_text())
+    for name, text in (extra or {}).items():
+        (stage / name).write_text(text)
+    ft.publish.publish(stage, Path(out_dir))
+    return {"out_dir": str(out_dir), "tensors": 1}
+
+
+def _as_was(tmp_path, model_dir):
+    assert (model_dir / "v.nemo").read_text() == "installed"
+    assert (tmp_path / ft.MLX_DIR / "model.safetensors").read_text() == "installed"
+    assert json.loads((tmp_path / ft.REPORT).read_text()) == {"run": "installed"}
+    assert not [p for p in model_dir.glob(".v.nemo.*") if p.suffix in (".tmp", ".prev")]
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_a_new_run_replaces_the_checkpoint_the_model_and_its_scores_together(tmp_path, monkeypatch, legacy):
+    model_dir = _installed(tmp_path, legacy)
+    monkeypatch.setattr(n2m, "convert", _publishing_convert)
+    ft.save_and_publish(_Saves("new"), tmp_path, "v", {"run": "new"})
+    assert (model_dir / "v.nemo").read_text() == "new"
+    assert (tmp_path / ft.MLX_DIR / "model.safetensors").read_text() == "new"
+    assert (tmp_path / ft.REPORT).is_symlink()
+    assert json.loads((tmp_path / ft.REPORT).read_text()) == {"run": "new"}
+    assert not [p for p in model_dir.glob(".v.nemo.*") if p.suffix in (".tmp", ".prev")]
+
+
+@pytest.mark.parametrize("fail_at", ["checkpoint", "report link", "switch"])
+@pytest.mark.parametrize("legacy", [False, True])
+def test_a_failure_at_any_step_leaves_everything_as_it_was(tmp_path, monkeypatch, fail_at, legacy):
+    model_dir = _installed(tmp_path, legacy)
+    monkeypatch.setattr(n2m, "convert", _publishing_convert)
+
+    def broken(*a, **k):
+        raise OSError("No space left on device")
+
+    if fail_at == "checkpoint":
+        real_replace = os.replace
+
+        def replace(src, dst):
+            if str(src).endswith(".tmp") and Path(dst).name == "v.nemo":
+                broken()
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(ft.os, "replace", replace)
+    elif fail_at == "report link":
+        monkeypatch.setattr(ft.publish, "link", broken)
+    else:
+        monkeypatch.setattr(ft.publish, "publish", broken)
+    with pytest.raises(OSError, match="No space left"):
+        ft.save_and_publish(_Saves("new"), tmp_path, "v", {"run": "new"})
+    _as_was(tmp_path, model_dir)
