@@ -51,12 +51,15 @@ import gateway     # generic transcript → integration router (pure-python, no 
 import osplatform  # runtime-selected OS layer: clipboard/paste/perms/confirm (mac/win/linux)
 import stt         # pluggable STT backends (MLX on Apple Silicon, faster-whisper elsewhere)
 import tiers       # the ONE LLM model tier table (fast | heavy | cloud) — rule 5
+from voicetrain import bench as voicebench    # which model hears you best, on your own takes
+from voicetrain import dataset as voicedata   # voice-training prompts + recorded clips
+from voicetrain import remote as voiceremote  # run the trainer on your GPU machine over SSH
+from voicetrain import words as voicewords   # your own terms, re-spelled by a fixed rule
 
 HERE = Path(__file__).resolve().parent
 RECORDINGS_DIR = HERE / "recordings"
 RECORDINGS_DIR.mkdir(exist_ok=True)
 TARGET_SR = 16000
-HF_HUB = Path.home() / ".cache" / "huggingface" / "hub"
 BUF_SECONDS = 30
 PREROLL_SECONDS = 0.8
 IDLE_DEFAULT = 120          # auto-release the warm mic after this many idle seconds (0 = never)
@@ -65,6 +68,7 @@ IDLE_DEFAULT = 120          # auto-release the warm mic after this many idle sec
 # Model IDs live in ONE registry (voxwire/stt/models.py — CLAUDE.md rule 5), and
 # each names the backend that runs it. `stt` picks MLX on Apple Silicon and
 # faster-whisper elsewhere; this server never imports a platform STT runtime.
+stt.refresh_voice_models(voicedata.DATA_DIR)      # models trained on your voice, if any
 DEFAULT_MODEL = stt.default_model() or next(iter(stt.MODELS))
 
 # ─── Command-correction (fixup) LLM ──────────────────────────────────────────
@@ -374,14 +378,7 @@ def bt_status(name_re: str = r"stealth|iasus") -> dict:
 
 
 def hf_cached(repo: str) -> bool:
-    d = HF_HUB / ("models--" + repo.replace("/", "--"))
-    if not d.exists():
-        return False
-    blobs = d / "blobs"
-    if blobs.exists() and list(blobs.glob("*.incomplete")):
-        return False
-    snaps = d / "snapshots"
-    return snaps.exists() and any(snaps.iterdir())
+    return stt.repo_on_disk(repo)
 
 
 def _pick_samplerate(device_index: int) -> int:
@@ -651,15 +648,34 @@ def _chord_held(pressed: set) -> bool:
     return bool(ch) and all(_token_ok(t, pressed) for t in ch)
 
 
+def _your_words() -> list[str]:
+    try:
+        return voicedata.Profile(voicedata.DEFAULT_PROFILE).words()
+    except (OSError, ValueError):
+        return []
+
+
 def _dictation_worker(frm: int, to: int, sr: int) -> None:
     """Runs off the key-listener thread: transcribe → fixup → paste."""
     try:
         with _lock:
             raw = _gather(frm, to)
         entry = _finalize_clip(raw, sr, _dict["fusion_mode"])
+        entry["dictation"] = True
+        if entry["stats"]["rms_db"] < voicedata.SILENCE_DB:
+            # Nobody spoke (a chord pressed by accident). A speech model asked to
+            # transcribe silence makes words up ("you", "thank you"), and those
+            # would be pasted; type nothing instead.
+            entry["silent"] = True
+            return
         text = stt.transcribe(RECORDINGS_DIR / entry["file"], _dict["model"]).text
         entry["transcripts"][_dict["model"]] = text
+        # Your own terms, spelled your way ("box wire" -> "Voxwire"): a fixed
+        # rule over words.txt, no model. Does nothing until you add words.
+        text = voicewords.snap(text, _your_words())
         final = text
+        if final != entry["transcripts"][_dict["model"]]:
+            entry["corrected"] = final
         if _dict["fixup"] and text.strip() and _dict["insert_mode"] == "command":
             try:
                 final, _ = correct_command(text, _dict["context"])
@@ -777,6 +793,7 @@ def index() -> str:
 def devices() -> dict:
     # Only surface models whose backend actually runs on this machine, so a
     # Windows/Linux box sees the faster-whisper models and a Mac sees MLX.
+    stt.refresh_voice_models(voicedata.DATA_DIR)  # a model copied in since start-up shows up
     avail = stt.available_models()
     models = [{"key": k, "label": s.label, "backend": s.backend,
                "cached": hf_cached(s.repo), "approx_gb": s.approx_gb}
@@ -886,6 +903,298 @@ def recording_delete(rid: int) -> dict:
         (RECORDINGS_DIR / entry["file"]).unlink(missing_ok=True)
         _recordings = [r for r in _recordings if r["id"] != rid]
     return {"ok": True}
+
+
+# ─── Voice training: read prompts aloud, keep the clips for fine-tuning ─────
+# The page at /train records through the same device, channels and fusion mode
+# dictation uses (so the model trains on exactly what it will hear), and each
+# take moves out of the scratch recordings into a voicetrain profile on this
+# machine. Training itself runs elsewhere (voicetrain.finetune on a CUDA GPU).
+def _voice_profile(name: str) -> voicedata.Profile | JSONResponse:
+    try:
+        return voicedata.Profile(name)
+    except ValueError as e:
+        return JSONResponse({"error": str(e)}, status_code=400)
+
+
+class TrainSaveReq(BaseModel):
+    prompt_id: str
+    recording_id: int
+    profile: str = voicedata.DEFAULT_PROFILE
+
+
+class TrainPromptReq(BaseModel):
+    prompt_id: str
+    profile: str = voicedata.DEFAULT_PROFILE
+
+
+class TrainProfileReq(BaseModel):
+    profile: str = voicedata.DEFAULT_PROFILE
+
+
+@app.get("/train", response_class=HTMLResponse)
+def train_page() -> str:
+    return (HERE / "train.html").read_text()
+
+
+@app.get("/api/train/state")
+def train_state(profile: str = voicedata.DEFAULT_PROFILE) -> dict:
+    prof = _voice_profile(profile)
+    if isinstance(prof, JSONResponse):
+        return prof
+    return prof.summary()
+
+
+@app.post("/api/train/save")
+def train_save(req: TrainSaveReq) -> dict:
+    """Store scratch recording `recording_id` as the take for `prompt_id`. The
+    scratch copy is removed either way once it has been judged, so a session of
+    a few hundred takes doesn't pile up in recordings/."""
+    global _recordings
+    prof = _voice_profile(req.profile)
+    if isinstance(prof, JSONResponse):
+        return prof
+    prompt = prof.prompt(req.prompt_id)
+    if prompt is None:
+        return JSONResponse({"error": f"unknown prompt {req.prompt_id!r}"}, status_code=400)
+    entry = next((r for r in _recordings if r["id"] == req.recording_id), None)
+    if entry is None:
+        return JSONResponse({"error": "no such recording"}, status_code=404)
+    try:
+        saved = prof.add_clip(prompt, RECORDINGS_DIR / entry["file"])
+    except voicedata.ClipRejected as e:
+        rejected = str(e)
+    else:
+        rejected = None
+    (RECORDINGS_DIR / entry["file"]).unlink(missing_ok=True)
+    _recordings = [r for r in _recordings if r["id"] != req.recording_id]
+    if rejected:
+        return JSONResponse({"error": rejected, **prof.summary()}, status_code=422)
+    return {"saved": saved, **prof.summary()}
+
+
+@app.post("/api/train/skip")
+def train_skip(req: TrainPromptReq) -> dict:
+    prof = _voice_profile(req.profile)
+    if isinstance(prof, JSONResponse):
+        return prof
+    if prof.prompt(req.prompt_id) is None:
+        return JSONResponse({"error": f"unknown prompt {req.prompt_id!r}"}, status_code=400)
+    prof.skip(req.prompt_id)
+    return prof.summary()
+
+
+@app.delete("/api/train/clips/{prompt_id}")
+def train_clip_delete(prompt_id: str, profile: str = voicedata.DEFAULT_PROFILE) -> dict:
+    """Drop a take so its prompt comes up again (the page's Redo)."""
+    prof = _voice_profile(profile)
+    if isinstance(prof, JSONResponse):
+        return prof
+    removed = prof.remove(prompt_id)
+    return {"removed": removed, **prof.summary()}
+
+
+@app.get("/api/train/clips/{prompt_id}.wav")
+def train_clip_wav(prompt_id: str, profile: str = voicedata.DEFAULT_PROFILE):
+    prof = _voice_profile(profile)
+    if isinstance(prof, JSONResponse):
+        return prof
+    entry = prof.entries().get(prompt_id) if voicedata.PROMPT_ID.match(prompt_id) else None
+    if entry is None:
+        return JSONResponse({"error": "not found"}, status_code=404)
+    return FileResponse(prof.dir / entry["audio"], media_type="audio/wav",
+                        headers={"Cache-Control": "no-store"})
+
+
+# ── Your words: the names and terms the base model has never heard ──────────
+class TrainWordsReq(BaseModel):
+    words: list[str]
+    profile: str = voicedata.DEFAULT_PROFILE
+
+
+@app.get("/api/train/words")
+def train_words(profile: str = voicedata.DEFAULT_PROFILE) -> dict:
+    prof = _voice_profile(profile)
+    if isinstance(prof, JSONResponse):
+        return prof
+    return {"words": prof.words()}
+
+
+@app.put("/api/train/words")
+def train_words_set(req: TrainWordsReq) -> dict:
+    """Replace the profile's words.txt. Each word adds two sentences to read, and
+    dictation re-spells a heard word that is nearly one of them."""
+    prof = _voice_profile(req.profile)
+    if isinstance(prof, JSONResponse):
+        return prof
+    kept = prof.set_words(req.words)
+    return {**prof.summary(), "word_list": kept}      # summary's "words" is the count
+
+
+# ── Corrections: a dictation you fixed becomes a training clip ──────────────
+class TrainCorrectionReq(BaseModel):
+    recording_id: int
+    text: str
+    profile: str = voicedata.DEFAULT_PROFILE
+
+
+def _dictation_text(entry: dict) -> str:
+    """What dictation typed for a recording: the fixed-up text if the fixup ran,
+    else the model's transcript."""
+    if entry.get("corrected"):
+        return entry["corrected"]
+    return next(reversed(entry["transcripts"].values()), "") if entry.get("transcripts") else ""
+
+
+@app.get("/api/train/dictations")
+def train_dictations() -> dict:
+    """This session's recent dictations, newest first, for the page's fix list."""
+    out = []
+    for r in reversed(_recordings):
+        if r.get("dictation") and not r.get("silent") and _dictation_text(r).strip():
+            out.append({"id": r["id"], "ts": r["ts"], "text": _dictation_text(r),
+                        "duration": r["stats"].get("duration_s"), "saved": r.get("saved_as")})
+        if len(out) == 12:
+            break
+    return {"dictations": out}
+
+
+@app.post("/api/train/corrections")
+def train_correction(req: TrainCorrectionReq) -> dict:
+    """Keep dictation `recording_id` as a training clip, with `text` as what was
+    really said (the same text as typed, if dictation got it right). The scratch
+    recording stays where it is; the profile gets its own copy."""
+    prof = _voice_profile(req.profile)
+    if isinstance(prof, JSONResponse):
+        return prof
+    entry = next((r for r in _recordings if r["id"] == req.recording_id), None)
+    if entry is None:
+        return JSONResponse({"error": "no such recording"}, status_code=404)
+    wav = RECORDINGS_DIR / entry["file"]
+    if not wav.is_file():
+        return JSONResponse({"error": "that recording is gone"}, status_code=404)
+    try:
+        saved = prof.add_correction(wav, req.text, _dictation_text(entry))
+    except voicedata.ClipRejected as e:
+        return JSONResponse({"error": str(e)}, status_code=422)
+    entry["saved_as"] = saved["id"]
+    return {"saved": saved, **prof.summary()}
+
+
+# ── Which model hears you best (on your own takes, on this machine) ─────────
+_bench = {"state": "idle", "done": 0, "total": 0, "model": "", "error": ""}
+_bench_lock = threading.Lock()
+
+
+def _bench_models() -> list[str]:
+    """Models worth checking without a download: runnable here, already on disk,
+    and not trained on a profile (those have seen the takes)."""
+    return [k for k, s in stt.available_models().items()
+            if "-voice" not in k and hf_cached(s.repo)]
+
+
+@app.get("/api/train/bench")
+def train_bench(profile: str = voicedata.DEFAULT_PROFILE) -> dict:
+    prof = _voice_profile(profile)
+    if isinstance(prof, JSONResponse):
+        return prof
+    return {**_bench, "models": _bench_models(), "current": _dict["model"],
+            "result": voicebench.load(prof)}
+
+
+@app.post("/api/train/bench")
+def train_bench_start(req: TrainProfileReq) -> dict:
+    """Score every downloaded model on the profile's takes, in the background."""
+    prof = _voice_profile(req.profile)
+    if isinstance(prof, JSONResponse):
+        return prof
+    models = _bench_models()
+    if len(prof.entries()) < voicebench.MIN_CLIPS:
+        return JSONResponse({"error": f"record at least {voicebench.MIN_CLIPS} sentences first"},
+                            status_code=409)
+    if not models:
+        return JSONResponse({"error": "no downloaded model to check"}, status_code=409)
+    with _bench_lock:
+        if _bench["state"] == "running":
+            return JSONResponse({"error": "a check is already running"}, status_code=409)
+        _bench.update(state="running", done=0, total=len(models) * len(prof.entries()),
+                      model=models[0], error="")
+    labels = {k: s.label for k, s in stt.models_snapshot().items()}
+
+    def work() -> None:
+        try:
+            voicebench.run(prof, models, _dict["model"], labels=labels,
+                           on_progress=lambda d, t, k: _bench.update(done=d, total=t, model=k))
+            _bench.update(state="done")
+        except Exception as e:
+            _bench.update(state="error", error=f"{type(e).__name__}: {e}")
+
+    threading.Thread(target=work, daemon=True).start()
+    return {**_bench, "models": models}
+
+
+# ── Train from this machine: your GPU machine does the work over SSH ────────
+_train_job = voiceremote.Job()
+
+
+def _train_host() -> tuple[voiceremote.Host | None, str]:
+    try:
+        return voiceremote.load_config(), ""
+    except voiceremote.RemoteError as e:
+        return None, str(e)
+
+
+@app.get("/api/train/run")
+def train_run_status(profile: str = voicedata.DEFAULT_PROFILE) -> dict:
+    """Is a training machine set, is a run going, and the last report."""
+    prof = _voice_profile(profile)
+    if isinstance(prof, JSONResponse):
+        return prof
+    host, problem = _train_host()
+    report = None
+    try:
+        report = json.loads(stt.models.report_path(prof.dir).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    job = _train_job.status()
+    if job["profile"] != prof.name:
+        # The run belongs to another profile: say a run is going (one at a
+        # time), but never show its log, error or scores as this profile's.
+        job = {**job, "state": "running" if job["state"] == "running" else "idle",
+               "report": None, "error": "", "lines": [], "progress": []}
+    # The trained model's row in the model list, once its folder is in place.
+    stt.refresh_voice_models(voicedata.DATA_DIR)
+    folder = stt.models.model_path(prof.dir)
+    model_key = next((k for k, spec in stt.models_snapshot().items() if spec.repo == folder), None)
+    return {**job, "configured": host is not None, "config_error": problem,
+            "host": host.host if host else None, "last_report": report,
+            "model": model_key, "current": _dict["model"]}
+
+
+@app.post("/api/train/run")
+def train_run(req: TrainProfileReq) -> dict:
+    """Send the profile to the configured GPU machine, train there, and install
+    the model it returns. The machine comes from local configuration only
+    (voicetrain/remote.py); a request can't name one."""
+    prof = _voice_profile(req.profile)
+    if isinstance(prof, JSONResponse):
+        return prof
+    host, problem = _train_host()
+    if host is None:
+        return JSONResponse({"error": problem or "no training machine is set (VOXWIRE_TRAIN_HOST)"},
+                            status_code=409)
+    if not prof.entries():
+        return JSONResponse({"error": "nothing recorded yet"}, status_code=409)
+    def installed(report: dict) -> None:
+        # The new weights went into the same folder: drop the old ones if a
+        # backend has them loaded, then rescan.
+        stt.forget_loaded(stt.models.model_path(prof.dir))
+        stt.refresh_voice_models(voicedata.DATA_DIR)
+
+    started = _train_job.start(prof, host, on_done=installed)
+    if not started:
+        return JSONResponse({"error": "a training run is already going"}, status_code=409)
+    return _train_job.status()
 
 
 @app.post("/api/transcribe")
