@@ -282,11 +282,13 @@ def correct_command(text: str, context: str | None) -> tuple[str, float]:
 
 # ─── Warm mic state ─────────────────────────────────────────────────────────
 _lock = threading.Lock()
-# Serializes warm-stream lifecycle changes (open, reconfigure, release, reap) so
-# one can't interleave with another and undo it. The audio callback never takes
-# it, so a stream can be stopped while holding it; _lock stays the short-held
-# guard for the buffers the callback writes.
-_life = threading.Lock()
+# Serializes warm-stream lifecycle changes (open, reconfigure, release, reap) and
+# device-list re-reads, so one can't interleave with another and undo it. The
+# audio callback never takes it, so a stream can be stopped while holding it;
+# _lock stays the short-held guard for the buffers the callback writes. It is
+# re-entrant so one step (find dictation's mic by name, then open it) can hold
+# it across both calls: a re-read between them would shift the index found.
+_life = threading.RLock()
 _warm = {"stream": None, "device": None, "sr": TARGET_SR,
          "blocks": collections.deque(), "total": 0, "mark": None,
          "level_db": -120.0, "last_active": 0.0,
@@ -313,8 +315,9 @@ def _refresh_devices() -> None:
     just connected or dropped) are reflected. PortAudio reads the device list
     only at init, so without this the UI refresh keeps showing stale devices and
     stale indices. Held under the lock and skipped while a stream is open —
-    terminating PortAudio would kill an active stream."""
-    with _lock:
+    terminating PortAudio would kill an active stream. Waits for any lifecycle
+    step (_life), so it never shifts indexes in the middle of one."""
+    with _life, _lock:
         if _warm["stream"] is not None:
             return
         _reinit_portaudio()
@@ -809,8 +812,11 @@ def _dictation_device() -> int:
 
 
 def _warm_dictation_mic() -> int:
-    """Warm dictation's mic, found by name when it has one; returns its rate."""
-    return ensure_warm(_dictation_device(), _dict["channels"])
+    """Warm dictation's mic, found by name when it has one; returns its rate.
+    Finding it and opening it are one lifecycle step: no device-list re-read can
+    come between them and point the index found at another input."""
+    with _life:
+        return ensure_warm(_dictation_device(), _dict["channels"])
 
 
 def _on_press(key) -> None:

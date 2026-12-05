@@ -12,6 +12,7 @@ device is touched: sounddevice's device list and InputStream are faked.
 """
 import collections
 import sys
+import threading
 import types
 
 import numpy as np
@@ -32,8 +33,10 @@ def _dev(name: str, inputs: int = 1) -> dict:
 
 
 class _FakeStream:
-    def __init__(self, *_, device=None, **__):
+    def __init__(self, *_, device=None, names=(), **__):
         self.device = device
+        # the device at that index in PortAudio's list when the stream opened
+        self.name = names[device] if device is not None and device < len(names) else None
         self.active = False
         self.closed = False
 
@@ -57,7 +60,7 @@ def audio(monkeypatch):
         state.reinits += 1
 
     def open_stream(*a, **k):
-        st = _FakeStream(*a, **k)
+        st = _FakeStream(*a, names=[d["name"] for d in state.devices], **k)
         state.opened.append(st)
         return st
 
@@ -285,3 +288,26 @@ def test_the_training_page_stops_when_the_mic_is_not_connected():
     html = _page("train.html")
     load = html.split("async function loadMic() {", 1)[1].split("\n}", 1)[0]
     assert "named && !byName" in load and "mic = null" in load
+
+
+def test_a_refresh_cannot_shift_the_index_between_finding_the_mic_and_opening_it(
+        audio, monkeypatch):
+    audio.devices = [_dev(MIC), _dev(LAPTOP)]
+    _choose(audio, 0)
+    # PortAudio's list changes only when it is re-read, to what is plugged in.
+    world = {"now": [_dev(MIC), _dev(LAPTOP)]}
+    monkeypatch.setattr(server.sd, "_initialize",
+                        lambda: setattr(audio, "devices", list(world["now"])))
+    found = server._dictation_device
+
+    def find_then_race():
+        idx = found()                       # index 0: the mic, in the list as read
+        world["now"] = [_dev(LAPTOP)]       # then the mic drops, and a re-read
+        refresh = threading.Thread(target=server._refresh_devices, daemon=True)
+        refresh.start()                     # would put the laptop mic at index 0
+        refresh.join(0.3)                   # an unserialised re-read finishes here
+        return idx
+
+    monkeypatch.setattr(server, "_dictation_device", find_then_race)
+    server._warm_dictation_mic()
+    assert audio.opened[-1].name == MIC     # never the laptop mic at the old index
