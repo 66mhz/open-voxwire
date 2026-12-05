@@ -80,12 +80,15 @@ def enable_body(status: dict, inputs: list[dict], current: int | None) -> dict:
     """The /api/dictation body that switches dictation on. `status` must be FRESH
     (read just before the POST): the server owns the config, so only a device the
     server lacks a usable value for is sent — never the menu's cached model or
-    device, which may be a poll behind and would revert another client's change."""
+    device, which may be a poll behind and would revert another client's change.
+    A server with no mic name yet is sent the device even when its index is the
+    same, so it learns the name and can find the mic after an index shift; the
+    index sent is then the server's own, so nothing is reverted."""
     body: dict = {"enabled": True}
     if status.get("configured") and status.get("device_name"):
         return body        # the server finds its own mic by name, connected or not
     dev = adopt_device(status, inputs, current)
-    if dev is not None and dev != status.get("device"):
+    if dev is not None and (dev != status.get("device") or not status.get("device_name")):
         body["device_index"] = dev
     return body
 
@@ -171,6 +174,7 @@ class VoxwireApp(rumps.App):
         self._devices = []
         self._models = {}
         self._cur_device = None
+        self._missing_mic = None     # the configured mic's name while it is not connected
         self._cur_model = None
         self._tick_count = 0
 
@@ -223,8 +227,9 @@ class VoxwireApp(rumps.App):
         self.m_arm.state = 1 if armed else 0
 
         d = get("/api/dictation/status") or {}
-        missing = (f" · {d.get('device_name')} not connected"
-                   if d.get("device_connected") is False else "")
+        self._missing_mic = (d.get("device_name") or "your mic"
+                             if d.get("device_connected") is False else None)
+        missing = f" · {self._missing_mic} not connected" if self._missing_mic else ""
         self.m_dictation.title = (f"Global dictation: on ({d.get('hotkey','?')}){missing}"
                                   if d.get("enabled") else "Global dictation: off")
         self.m_dictation.state = 1 if d.get("enabled") else 0
@@ -283,6 +288,9 @@ class VoxwireApp(rumps.App):
     def toggle_arm(self, sender):
         if sender.state:  # currently armed
             post("/api/mic/release", {})
+        elif self._missing_mic:
+            # Never arm another input in place of the configured mic.
+            rumps.notification("Voxwire", "", f"{self._missing_mic} is not connected")
         else:
             dev = adopt_device({}, self._devices, self._cur_device)
             post("/api/mic/arm", {"device_index": 0 if dev is None else dev})

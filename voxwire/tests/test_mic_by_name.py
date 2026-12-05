@@ -263,3 +263,25 @@ def test_release_clears_the_silence_count(audio):
         assert server._warm["heard"] is False and server._warm["zero_frames"] == 0
         assert server._warm["name"] is None
     assert isinstance(server._warm["blocks"], collections.deque)
+
+
+# ── the pages never put another input in place of a missing mic ──────────────
+def _page(name: str) -> str:
+    import pathlib
+    return (pathlib.Path(server.__file__).parent / name).read_text()
+
+
+def test_the_web_page_arms_and_records_only_a_chosen_input():
+    html = _page("index.html")
+    assert "parseInt($('#device').value)" not in html     # every use goes through chosenInput
+    for fn in ("async function arm(){", "async function startRec(){"):
+        body = html.split(fn, 1)[1].split("\n}", 1)[0]
+        assert "chosenInput()" in body and "idx===null" in body, fn
+    sync = html.split("function syncFromServer(c){", 1)[1].split("\n}", 1)[0]
+    assert "showMissingMic(c)" in sync
+
+
+def test_the_training_page_stops_when_the_mic_is_not_connected():
+    html = _page("train.html")
+    load = html.split("async function loadMic() {", 1)[1].split("\n}", 1)[0]
+    assert "named && !byName" in load and "mic = null" in load

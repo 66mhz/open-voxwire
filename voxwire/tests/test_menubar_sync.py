@@ -53,8 +53,22 @@ def test_with_no_inputs_it_keeps_what_it_has(menubar):
 
 # ── PR #11 review: enabling never writes back a stale cached config ─────────
 def test_enable_sends_neither_cached_model_nor_device_the_server_has(menubar):
-    fresh = {"configured": True, "device": 5, "model": "set-by-the-web"}
+    fresh = {"configured": True, "device": 5, "device_name": "Stealth throat mic",
+             "model": "set-by-the-web"}
     assert menubar.enable_body(fresh, INPUTS, current=2) == {"enabled": True}
+
+
+def test_enable_names_the_servers_own_device_when_it_has_no_mic_name(menubar):
+    # The index sent is the server's own, so nothing is reverted; the server
+    # learns the mic's name from it.
+    fresh = {"configured": True, "device": 5, "model": "set-by-the-web"}
+    assert menubar.enable_body(fresh, INPUTS, current=2) == {"enabled": True, "device_index": 5}
+
+
+def test_enable_on_a_fresh_server_names_an_input_at_index_zero(menubar):
+    inputs = [{"index": 0, "name": "MacBook Pro Microphone"}] + INPUTS
+    assert menubar.enable_body({"configured": False, "device": 0}, inputs, current=None) \
+        == {"enabled": True, "device_index": 0}
 
 
 def test_enable_supplies_a_device_only_when_the_servers_is_unusable(menubar):
