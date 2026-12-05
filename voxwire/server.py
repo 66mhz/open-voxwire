@@ -796,7 +796,10 @@ def _dictation_device() -> int:
     with _life:
         with _lock:
             stream = _warm["stream"]
+            # Its index must match too: two inputs can share a name, and a switch
+            # between them must not keep capturing from the first.
             if (stream is not None and _warm["name"] == name
+                    and _warm["device"] == _dict["device"]
                     and _stream_alive(stream) and not _went_silent()):
                 return _warm["device"]
             # PortAudio re-reads its list only with no stream open. This stream is

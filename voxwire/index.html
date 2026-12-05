@@ -195,13 +195,13 @@ let recording=false, MODELS={}, PREROLL_MS=800, warmSr=null, armed=false;
 // mic that is not connected is selected (see showMissingMic).
 // Also null while the list is being read again (see relist): the selection
 // may be about to change.
-function chosenInput(){ if(relisting) return null; const v=$('#device').value; return v==='' ? null : parseInt(v); }
+function chosenInput(){ if(listing) return null; const v=$('#device').value; return v==='' ? null : parseInt(v); }
 // Its name, sent with the index: the server opens the input by name, so a list
 // here that is older than the server's can't open another input at that index.
 function chosenName(){ const o=$('#device').selectedOptions[0]; return o && !o.dataset.missing ? o.dataset.name : null; }
 const MISSING_MIC='Your mic is not connected. Connect it, or pick another input.';
 const RELISTING='Reading the device list again. Try again in a moment.';
-const noInputMsg=()=> relisting ? RELISTING : MISSING_MIC;
+const noInputMsg=()=> listing ? RELISTING : MISSING_MIC;
 async function arm(){
   const idx=chosenInput(), idle=parseInt($('#idle').value);
   if(idx===null){ $('#micStatus').textContent=noInputMsg(); return; }
@@ -232,8 +232,17 @@ async function pollBattery(){
   } catch(e){}
 }
 
+// Capture is blocked while it runs (see chosenInput): the selection is only
+// settled once the list and dictation's status, read after it, agree.
 async function loadDevices() {
+  listing++;
+  try { await readDevices(); } finally { listing--; }
+}
+async function readDevices() {
   const d = await api('/api/devices');
+  // Status after the list: reading the list moves dictation's index to where
+  // its mic is now, and marks it not connected when the list lacks it.
+  try { const c = await api('/api/dictation/status'); if(c && 'device' in c) lastCfg=c; } catch(e){}
   const dev = $('#device');
   const prevName = dev.selectedOptions[0]?.dataset.name;   // keep the user's pick across refreshes
   dev.innerHTML='';
@@ -248,12 +257,21 @@ async function loadDevices() {
   // device picked before this refresh, else the one the server has warm, else
   // the preferred throat mic. Always jumping to the throat mic undid a chosen
   // Aggregate Device after every transcription and silently turned dual-mic off.
-  const opts=[...dev.options];
-  const pick = opts.find(o=>prevName!==undefined && o.dataset.name===prevName)
-    || opts.find(o=>d.warm_device!=null && o.value===String(d.warm_device))
-    || opts.find(o=>o.dataset.pref);
-  if(pick) dev.value=pick.value;
-  showMissingMic(lastCfg);
+  const opts=[...dev.options], c=lastCfg;
+  if(c && c.configured && c.device_name){
+    // Dictation's mic, by name in this list (its index wins among same-named
+    // inputs). Not in the list: the not-connected placeholder, never another input.
+    const same=opts.filter(o=>o.dataset.name===c.device_name);
+    const o=same.find(x=>x.value===String(c.device)) || same[0];
+    if(o) dev.value=o.value;
+    showMissingMic({...c, device_connected: Boolean(o)}, true);
+  } else {
+    const pick = opts.find(o=>prevName!==undefined && o.dataset.name===prevName)
+      || opts.find(o=>d.warm_device!=null && o.value===String(d.warm_device))
+      || opts.find(o=>o.dataset.pref);
+    if(pick) dev.value=pick.value;
+    showMissingMic(c);
+  }
   updateDualMicAvail();
   const mod=$('#model'); mod.innerHTML=''; MODELS={};
   d.models.forEach(m => {
@@ -431,7 +449,7 @@ function dictConfigBody(){ return {hotkey:$('#hotkey').value, insert_mode:$('#in
 // change another client (the menubar, a second tab) made since our last poll.
 async function pushConfig(fields){ try{ await api('/api/dictation', fields); }catch(e){} }
 let lastCfg=null;   // the last /api/dictation/status read
-let relisting=false;
+let listing=0;      // device-list reads in flight (see loadDevices)
 // Select the configured mic by name in the current list (its index there wins
 // among same-named inputs), and only then drop the not-connected placeholder.
 function selectMic(c){
@@ -441,22 +459,18 @@ function selectMic(c){
   const o=same.find(x=>x.value===String(c.device)) || same[0];
   if(o){ o.selected=true; showMissingMic(c); updateDualMicAvail(); }
 }
-// Read the device list again (one read at a time), then run `then`.
-function relist(then){
-  if(relisting) return;
-  relisting=true;
-  loadDevices().then(then).catch(()=>{}).finally(()=>{ relisting=false; });
-}
+// Read the device list again, one read at a time; it settles the selection.
+function relist(){ if(!listing) loadDevices().catch(()=>{}); }
 // While the configured mic is not connected, select a placeholder that names it,
 // so the page never shows (or arms, or records from) another input in its
 // place; choosing a real input replaces it. Removed once the mic is back.
-function showMissingMic(c){
+function showMissingMic(c, force){
   const el=$('#device'); if(!el) return;
   let ph=el.querySelector('option[data-missing]');
   if(c && c.device_connected===false){
     if(!ph){ ph=document.createElement('option'); ph.value=''; ph.disabled=true; ph.dataset.missing='1'; el.prepend(ph); }
     ph.dataset.name=c.device_name||''; ph.textContent=`${c.device_name||'your mic'} (not connected)`;
-    if(document.activeElement!==el && !ph.selected){ ph.selected=true; updateDualMicAvail(); }
+    if((force || document.activeElement!==el) && !ph.selected){ ph.selected=true; updateDualMicAvail(); }
   } else if(ph){ ph.remove(); }
 }
 // Render the server's live config into the controls (skip a control the user is
@@ -485,7 +499,7 @@ function syncFromServer(c){
   // Back or moved: keep the placeholder (and capture blocked) until the list is
   // read again, then select the mic by name in that list.
   if(c.device_connected===false) showMissingMic(c);
-  else if(wasMissing || moved) relist(()=>selectMic(lastCfg));
+  else if(wasMissing || moved) relist();
   else if($('#device').querySelector('option[data-missing]')) selectMic(c);
   else set('#device', c.device);
   set('#hotkey', c.hotkey, true); set('#insertMode', c.insert_mode); set('#fusionMode', c.fusion_mode);

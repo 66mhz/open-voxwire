@@ -283,10 +283,14 @@ def test_the_web_page_arms_and_records_only_a_chosen_input():
     sync = html.split("function syncFromServer(c){", 1)[1].split("\n}", 1)[0]
     assert "showMissingMic(c)" in sync
     # When the mic is back, the placeholder stays until the new list selects it.
-    assert "relist(()=>selectMic(lastCfg))" in sync
-    assert "showMissingMic(c); relist" not in sync
+    assert "relist()" in sync and "showMissingMic(c); relist" not in sync
+    # Every list read blocks capture and settles the selection against the
+    # dictation status read after the list.
     chosen = html.split("function chosenInput(){", 1)[1].split("}", 1)[0]
-    assert "if(relisting) return null" in chosen
+    assert "if(listing) return null" in chosen
+    read = html.split("async function readDevices() {", 1)[1].split("\n}", 1)[0]
+    assert read.index("/api/devices") < read.index("/api/dictation/status")
+    assert "device_connected: Boolean(o)" in read
 
 
 def test_the_training_page_stops_when_the_mic_is_not_connected():
@@ -358,3 +362,13 @@ def test_choosing_a_named_pick_that_is_gone_changes_nothing(audio):
     assert r.status_code == 409
     after = client.get("/api/dictation/status").json()
     assert after == before
+
+
+def test_switching_between_same_named_inputs_moves_the_capture(audio):
+    audio.devices = [_dev(MIC), _dev(MIC)]          # two of the same model
+    _choose(audio, 0)
+    server._warm_dictation_mic()
+    assert audio.opened[-1].device == 0
+    server._dict.update(enabled=True, listener=object())   # dictation running
+    client.post("/api/dictation", json={"device_index": 1, "device_name": MIC})
+    assert server._warm["device"] == 1 and audio.opened[-1].device == 1
