@@ -235,17 +235,35 @@ function render(s) {
 }
 
 async function loadMic() {
-  const [st, dv] = await Promise.all([api("GET", "/api/dictation/status"), api("GET", "/api/devices")]);
+  // Devices first: reading them refreshes the list and moves dictation's index
+  // to where its mic is now, which the status read then shows.
+  const dv = await api("GET", "/api/devices");
+  const st = await api("GET", "/api/dictation/status");
   if (!st.ok || !dv.ok) { say("Couldn't read the mic settings from Voxwire.", "bad"); return; }
   const d = st.data, inputs = dv.data.devices || [];
-  // Dictation's device only once it was set and is a real input here (the
-  // unset default, 0, may not be an input); else the system's default input,
-  // else the first. The same rule as the menu bar (menubar.adopt_device).
-  const pick = (d.configured && inputs.find(x => x.index === d.device))
+  // Dictation's mic by name when it has one (an index can point at another
+  // device after a Bluetooth mic drops and comes back), else its device once it
+  // was set and is a real input here (the unset default, 0, may not be an
+  // input); else the system's default input, else the first. The same rule as
+  // the menu bar (menubar.adopt_device). Clips for training must come from the
+  // mic you dictate with, so a mic that is not connected stops here.
+  const named = d.configured && d.device_name;
+  // Two inputs can share a name; the configured index decides between them.
+  const byName = named ? (inputs.find(x => x.index === d.device && x.name === d.device_name)
+                          || inputs.find(x => x.name === d.device_name)) : null;
+  if (named && !byName) {
+    mic = null;
+    $("mic").textContent = `mic: ${d.device_name} (not connected)`;
+    say(`Your mic, ${d.device_name}, is not connected. Connect it, then reload this page.`, "bad");
+    return;
+  }
+  const pick = byName || (d.configured && inputs.find(x => x.index === d.device))
     || inputs.find(x => x.is_default) || inputs[0];
   if (!pick) { say("No microphone found. Connect one, then reload this page.", "bad"); return; }
-  const same = pick.index === d.device;
-  mic = {device_index: pick.index, channels: same ? (d.channels || 1) : 1,
+  const same = Boolean(byName) || pick.index === d.device;
+  // The name goes with the index: the server opens this input by name.
+  mic = {device_index: pick.index, device_name: pick.name,
+         channels: same ? (d.channels || 1) : 1,
          fusion_mode: d.fusion_mode || "fusion"};
   const dev = pick;
   const how = mic.channels === 2 ? `2 mics, ${mic.fusion_mode}` : "1 channel";
