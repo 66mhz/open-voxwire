@@ -64,6 +64,10 @@ TARGET_SR = 16000
 BUF_SECONDS = 30
 PREROLL_SECONDS = 0.8
 IDLE_DEFAULT = 120          # auto-release the warm mic after this many idle seconds (0 = never)
+# A warm mic that has sent sound and then sends nothing but exact zeros for this
+# long is gone: macOS keeps a stream on a dropped Bluetooth mic running and feeds
+# it digital silence. A live mic, however quiet, always has a noise floor.
+DEAD_SILENCE_SECONDS = 1.5
 
 # ─── STT models + backends ─────────────────────────────────────────────────
 # Model IDs live in ONE registry (voxwire/stt/models.py — CLAUDE.md rule 5), and
@@ -291,7 +295,10 @@ _warm = {"stream": None, "device": None, "sr": TARGET_SR,
          "channels": 1, "fusion_mode": "fusion",
          # the channel count last asked of ensure_warm: a stereo request that fell
          # back to mono is still satisfied by the mono stream it got.
-         "want_channels": 1}
+         "want_channels": 1,
+         # the input's name when it was opened, and whether it has sent any sound
+         # yet; zero_frames counts the exact-zero frames since its last sound.
+         "name": None, "heard": False, "zero_frames": 0}
 _idle_timeout = IDLE_DEFAULT
 _recordings: list[dict] = []
 _rec_counter = 0
@@ -310,11 +317,62 @@ def _refresh_devices() -> None:
     with _lock:
         if _warm["stream"] is not None:
             return
-        try:
-            sd._terminate()
-            sd._initialize()
-        except Exception:
-            pass
+        _reinit_portaudio()
+
+
+def _reinit_portaudio() -> int | None:
+    """Re-read the device list, then point dictation at its mic's index in the
+    new list. The caller holds _lock and has no stream open. Returns that index,
+    or None when the mic is not there (or dictation has no mic by name)."""
+    try:
+        sd._terminate()
+        sd._initialize()
+    except Exception:
+        pass
+    return _resync_dictation_device()
+
+
+def _input_names() -> list[tuple[int, str]]:
+    """(index, name) of every input in PortAudio's current device list."""
+    try:
+        devs = sd.query_devices()
+    except Exception:
+        return []
+    return [(i, d["name"]) for i, d in enumerate(devs) if d["max_input_channels"] >= 1]
+
+
+def _input_name(index: int | None) -> str | None:
+    return next((n for i, n in _input_names() if i == index), None)
+
+
+def _input_index(name: str, prefer: int | None = None) -> int | None:
+    """The index of the input called `name`, preferring `prefer` when two inputs
+    share the name; None when no input has it."""
+    found = [i for i, n in _input_names() if n == name]
+    if not found:
+        return None
+    return prefer if prefer in found else found[0]
+
+
+def _resync_dictation_device() -> int | None:
+    """Indexes are positions in PortAudio's list, so they shift when a Bluetooth
+    mic drops or comes back. After every re-read, find dictation's mic by name
+    and keep its index current, or mark it not connected."""
+    name = _dict["device_name"]
+    if not name:
+        return None
+    idx = _input_index(name, prefer=_dict["device"])
+    if _dict["device_name"] == name:      # not re-picked meanwhile
+        _dict["device_connected"] = idx is not None
+        if idx is not None:
+            _dict["device"] = idx
+    return idx
+
+
+class MicNotConnected(RuntimeError):
+    def __init__(self, name: str) -> None:
+        super().__init__(f"{name!r} is not connected")
+        self.name = name
 
 
 def list_inputs() -> list[dict]:
@@ -423,6 +481,11 @@ def _warm_cb(indata, frames, _t, _s):  # noqa: ANN001 — audio thread
         blk = _warm["blocks"]
         while blk and (blk[0][0] + len(blk[0][1])) < keep_from:
             blk.popleft()
+        if indata.any():
+            _warm["heard"] = True
+            _warm["zero_frames"] = 0
+        else:
+            _warm["zero_frames"] += frames
     rms = float(np.sqrt(np.mean(indata ** 2)) + 1e-10)
     _warm["level_db"] = 20 * math.log10(max(rms, 1e-6))
 
@@ -439,6 +502,21 @@ def _stream_alive(stream) -> bool:
         return bool(stream.active)
     except Exception:
         return False
+
+
+def _went_silent() -> bool:
+    """True when the warm mic sent sound and has since sent only exact zeros for
+    DEAD_SILENCE_SECONDS: its device is gone though the stream still runs (a
+    Bluetooth mic that dropped). A stream that has never sent sound is left
+    alone; a Bluetooth link can take a moment to start. Call with _lock held."""
+    return (_warm["heard"]
+            and _warm["zero_frames"] >= DEAD_SILENCE_SECONDS * _warm["sr"])
+
+
+def _cleared_slot() -> dict:
+    """The fields that empty the warm slot."""
+    return dict(stream=None, device=None, name=None, blocks=collections.deque(),
+                total=0, mark=None, level_db=-120.0, heard=False, zero_frames=0)
 
 
 def _close_stream(stream) -> None:
@@ -489,10 +567,11 @@ def ensure_warm(device_index: int, channels: int = 1) -> int:
     with _life:
         with _lock:
             # Reuse the warm stream only if it matches AND is still alive — a vanished
-            # device (dropped throat mic) reads as dead, so we rebuild it.
+            # device (dropped throat mic) reads as dead, or as gone silent, so we
+            # rebuild it.
             if (_warm["stream"] is not None and _warm["device"] == device_index
                     and channels in (_warm["channels"], _warm["want_channels"])
-                    and _stream_alive(_warm["stream"])):
+                    and _stream_alive(_warm["stream"]) and not _went_silent()):
                 _warm["last_active"] = time.time()
                 return _warm["sr"]
             # Detach the old stream under the lock, but tear it down *outside* it:
@@ -506,7 +585,8 @@ def ensure_warm(device_index: int, channels: int = 1) -> int:
         with _lock:
             sr = _pick_samplerate(device_index)
             _warm.update(device=device_index, sr=sr, blocks=collections.deque(),
-                         total=0, mark=None, level_db=-120.0, last_active=time.time())
+                         total=0, mark=None, level_db=-120.0, last_active=time.time(),
+                         name=_input_name(device_index), heard=False, zero_frames=0)
             stream, got = _open_input(device_index, channels, sr)
             _warm["stream"] = stream
             _warm["channels"] = got
@@ -521,8 +601,7 @@ def release_warm() -> None:
     with _life:
         with _lock:
             s = _warm["stream"]
-            _warm.update(stream=None, device=None, blocks=collections.deque(),
-                         total=0, mark=None, level_db=-120.0)
+            _warm.update(_cleared_slot())
         _close_stream(s)
 
 
@@ -531,20 +610,25 @@ def _reap_dead_warm() -> bool:
     e.g. the throat mic disconnected) and we are not mid-capture, so PortAudio
     can re-init and the mic can be re-armed cleanly when it comes back. Returns
     True if it reaped. Never touches the server process — that stays up whether
-    the stealth mic is connected or not."""
+    the stealth mic is connected or not. A stream that went silent (see
+    _went_silent) counts as dead too, and dictation says so."""
     dead = None
     with _life:
         with _lock:
             stream = _warm["stream"]
             recording = _warm["mark"] is not None
-            if stream is not None and not recording and not _stream_alive(stream):
+            silent = stream is not None and _went_silent()
+            name = _warm["name"]
+            if (stream is not None and not recording
+                    and (silent or not _stream_alive(stream))):
                 # Clear the slot atomically, and only for the exact stream we checked,
                 # never interrupting a just-started capture. Stop/close the dead
                 # stream outside the lock — it can block.
                 dead = stream
-                _warm.update(stream=None, device=None, blocks=collections.deque(),
-                             total=0, mark=None, level_db=-120.0)
+                _warm.update(_cleared_slot())
         _close_stream(dead)
+    if dead is not None and silent and name:
+        _dict["last"] = f"[mic error] {name!r} went silent (disconnected?), so it was let go"
     return dead is not None
 
 
@@ -601,7 +685,11 @@ _dict = {"enabled": False, "hotkey": "alt+cmd", "insert_mode": "command",
          "model": DEFAULT_MODEL, "context": "", "fixup": False, "device": 0,
          "recording": False, "last": "", "listener": None, "status": "off",
          "chord": ["alt", "cmd"], "channels": 1, "fusion_mode": "fusion",
-         "configured": False}
+         "configured": False,
+         # The chosen input by name, so it is found again at its new index after
+         # a Bluetooth mic drops and comes back; device_connected is False once a
+         # fresh device list no longer has it.
+         "device_name": None, "device_connected": True}
 _pressed: set[str] = set()   # keys currently held (for chord detection)
 
 
@@ -692,6 +780,39 @@ def _dictation_worker(frm: int, to: int, sr: int) -> None:
         _dict["recording"] = False
 
 
+def _dictation_device() -> int:
+    """The input index dictation should open. With no name known it is the saved
+    index, as before. With a name, a live warm stream on that mic is used as is;
+    otherwise the device list is read again and the mic found by name, since a
+    Bluetooth mic that drops and comes back gets a new index. Raises
+    MicNotConnected when the list does not have it, rather than opening whatever
+    device has the old index now."""
+    name = _dict["device_name"]
+    if not name:
+        return _dict["device"]
+    with _life:
+        with _lock:
+            stream = _warm["stream"]
+            if (stream is not None and _warm["name"] == name
+                    and _stream_alive(stream) and not _went_silent()):
+                return _warm["device"]
+            # PortAudio re-reads its list only with no stream open. This stream is
+            # dead or on another input, so opening the mic would replace it anyway:
+            # detach it here and close it outside the lock (see ensure_warm).
+            _warm.update(_cleared_slot())
+        _close_stream(stream)
+        with _lock:
+            idx = _reinit_portaudio()
+    if idx is None:
+        raise MicNotConnected(name)
+    return idx
+
+
+def _warm_dictation_mic() -> int:
+    """Warm dictation's mic, found by name when it has one; returns its rate."""
+    return ensure_warm(_dictation_device(), _dict["channels"])
+
+
 def _on_press(key) -> None:
     if not _dict["enabled"]:
         return
@@ -701,7 +822,7 @@ def _on_press(key) -> None:
     if not _dict["recording"] and _chord_held(_pressed):
         try:
             _warm["fusion_mode"] = _dict["fusion_mode"]
-            sr = ensure_warm(_dict["device"], _dict["channels"])
+            sr = _warm_dictation_mic()
             with _lock:
                 _warm["mark"] = max(0, _warm["total"] - int(PREROLL_SECONDS * sr))
                 _warm["last_active"] = time.time()
@@ -730,7 +851,11 @@ def start_dictation() -> None:
     stop_dictation()
     _dict["chord"] = _parse_chord(_dict["hotkey"])
     _pressed.clear()
-    ensure_warm(_dict["device"], _dict["channels"])   # dual-mic warms stereo up front
+    try:
+        _warm_dictation_mic()                          # dual-mic warms stereo up front
+    except MicNotConnected as e:
+        # Listen anyway: the next press finds the mic once it is back.
+        _dict["last"] = f"[mic error] {e}"
     listener = keyboard.Listener(on_press=_on_press, on_release=_on_release)
     listener.start()
     _dict["listener"] = listener
@@ -1534,6 +1659,8 @@ def _dictation_status() -> dict:
     return {"enabled": _dict["enabled"], "hotkey": _dict["hotkey"],
             "insert_mode": _dict["insert_mode"], "model": _dict["model"],
             "device": _dict["device"], "channels": _dict["channels"],
+            "device_name": _dict["device_name"],
+            "device_connected": _dict["device_connected"],
             "fusion_mode": _dict["fusion_mode"], "fixup": _dict["fixup"],
             "context": _dict["context"], "configured": _dict["configured"],
             "recording": _dict["recording"], "status": _dict["status"],
@@ -1548,8 +1675,11 @@ def _apply_live(changed: set[str]) -> None:
     utterance) — the next press warms the new device anyway."""
     if "hotkey" in changed:
         _dict["chord"] = _parse_chord(_dict["hotkey"])
-    if changed & {"device", "channels"} and not _dict["recording"]:
-        ensure_warm(_dict["device"], _dict["channels"])
+    if changed & {"device", "device_name", "channels"} and not _dict["recording"]:
+        try:
+            _warm_dictation_mic()
+        except MicNotConnected as e:
+            _dict["last"] = f"[mic error] {e}"
 
 
 # One /api/dictation change at a time. A config-only request that restarts a
@@ -1582,11 +1712,20 @@ def dictation(req: DictationReq) -> dict:
             changes["fixup"] = req.fixup
         if req.device_index is not None:
             changes["device"] = req.device_index
+            # Remember the input by name too, from the list the client picked it
+            # from, so it is found again after its index shifts. An index the list
+            # has no input for keeps the old index-only behaviour.
+            changes["device_name"] = _input_name(req.device_index)
+            changes["device_connected"] = True
         if req.channels is not None:
             changes["channels"] = 2 if req.channels >= 2 else 1
         if req.fusion_mode is not None:
             changes["fusion_mode"] = req.fusion_mode
         changed = {k for k, v in changes.items() if _dict[k] != v}
+        if "device" not in changed and _dict["device_name"] is None:
+            # A name learnt for the index already in use is the same mic, not a
+            # new one to re-open.
+            changed.discard("device_name")
         if changes:
             _dict.update(changes)
             _dict["configured"] = True     # a real config write → later-loading UIs adopt it

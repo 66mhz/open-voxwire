@@ -142,6 +142,16 @@ CoreAudio query that reports inactive or raises — and reaps it so PortAudio ca
 re-init and the mic re-arms cleanly when it returns; `ensure_warm` likewise
 rebuilds a dead stream on the next arm. None of this can take the server down.
 
+macOS does not always report the drop: it can keep the stream running and feed
+it exact zeros. So a warm stream that has sent sound and then sends only exact
+zeros for 1.5 s (`DEAD_SILENCE_SECONDS`) counts as dead too; a live mic, however
+quiet, always has a noise floor. Dictation also remembers its mic by name, not
+only by index. PortAudio indexes are positions in its device list, which shift
+when a mic comes or goes, so after every re-read the name is looked up again.
+A mic that is not in the list is reported as not connected (in
+`/api/dictation/status` and the menu bar) and nothing else is opened in its
+place; when it is back, the next press uses it without picking it again.
+
 ### Platform layer (`voxwire/osplatform/`)
 
 The OS-native things dictation needs — put text on the clipboard, paste it into

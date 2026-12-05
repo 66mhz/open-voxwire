@@ -56,8 +56,18 @@ def adopt_device(status: dict, inputs: list[dict], current: int | None) -> int |
     """The input device the menu should use: the server's device when a client
     has configured it and it is a real input here, else the current one, else
     the first input. The server's unconfigured default (0) is a placeholder that
-    may not even be an input device, so it is never adopted."""
+    may not even be an input device, so it is never adopted. The server knows its
+    mic by name, and an index can point at another device after a Bluetooth mic
+    drops and comes back, so the name decides when there is one; a mic that is
+    not connected gets no tick at all."""
     indexes = [d["index"] for d in inputs]
+    name = status.get("device_name")
+    if status.get("configured") and name:
+        match = next((d["index"] for d in inputs if d.get("name") == name), None)
+        if match is not None:
+            return match
+        if status.get("device_connected") is False:
+            return None
     dev = status.get("device")
     if status.get("configured") and dev in indexes:
         return dev
@@ -72,6 +82,8 @@ def enable_body(status: dict, inputs: list[dict], current: int | None) -> dict:
     server lacks a usable value for is sent — never the menu's cached model or
     device, which may be a poll behind and would revert another client's change."""
     body: dict = {"enabled": True}
+    if status.get("configured") and status.get("device_name"):
+        return body        # the server finds its own mic by name, connected or not
     dev = adopt_device(status, inputs, current)
     if dev is not None and dev != status.get("device"):
         body["device_index"] = dev
@@ -211,7 +223,9 @@ class VoxwireApp(rumps.App):
         self.m_arm.state = 1 if armed else 0
 
         d = get("/api/dictation/status") or {}
-        self.m_dictation.title = (f"Global dictation: on ({d.get('hotkey','?')})"
+        missing = (f" · {d.get('device_name')} not connected"
+                   if d.get("device_connected") is False else "")
+        self.m_dictation.title = (f"Global dictation: on ({d.get('hotkey','?')}){missing}"
                                   if d.get("enabled") else "Global dictation: off")
         self.m_dictation.state = 1 if d.get("enabled") else 0
 

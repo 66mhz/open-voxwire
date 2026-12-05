@@ -62,3 +62,21 @@ def test_enable_supplies_a_device_only_when_the_servers_is_unusable(menubar):
         == {"enabled": True, "device_index": 5}
     assert menubar.enable_body({"configured": True, "device": 9}, INPUTS, current=None) \
         == {"enabled": True, "device_index": 2}
+
+
+# ── the server knows its mic by name; an index can move after a Bluetooth drop ──
+def test_follows_the_servers_mic_by_name_when_its_index_moved(menubar):
+    status = {"configured": True, "device": 2, "device_name": "Stealth throat mic"}
+    assert menubar.adopt_device(status, INPUTS, current=2) == 5
+
+
+def test_ticks_nothing_while_the_servers_mic_is_not_connected(menubar):
+    status = {"configured": True, "device": 2, "device_name": "Gone mic",
+              "device_connected": False}
+    assert menubar.adopt_device(status, INPUTS, current=2) is None
+
+
+def test_enable_never_swaps_a_mic_the_server_knows_by_name(menubar):
+    status = {"configured": True, "device": 9, "device_name": "Gone mic",
+              "device_connected": False}
+    assert menubar.enable_body(status, INPUTS, current=2) == {"enabled": True}

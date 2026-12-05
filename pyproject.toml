@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "voxwire"
-version = "0.3.0"
+version = "0.3.1"
 description = "Throat-mic-native, local-first voice agent: speech → on-device STT → a tool-capable agent."
 readme = "README.md"
 requires-python = ">=3.12"

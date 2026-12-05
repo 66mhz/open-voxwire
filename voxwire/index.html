@@ -430,7 +430,9 @@ function syncFromServer(c){
     }
     el.value=String(v); };
   set('#model', c.model); updateModelNote();
-  set('#device', c.device);
+  // A mic that is not connected keeps its last index, which may now be another
+  // device; show no device rather than that one.
+  if(c.device_connected!==false) set('#device', c.device);
   set('#hotkey', c.hotkey, true); set('#insertMode', c.insert_mode); set('#fusionMode', c.fusion_mode);
   const ctx=$('#ctx'); if(ctx && document.activeElement!==ctx && c.context!=null && ctx.value!==c.context) ctx.value=c.context;
   const fx=$('#llmFix'); if(fx && document.activeElement!==fx && typeof c.fixup==='boolean') fx.checked=c.fixup;
