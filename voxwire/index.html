@@ -194,12 +194,15 @@ let recording=false, MODELS={}, PREROLL_MS=800, warmSr=null, armed=false;
 // The selected input's index, or null while the placeholder for a configured
 // mic that is not connected is selected (see showMissingMic).
 function chosenInput(){ const v=$('#device').value; return v==='' ? null : parseInt(v); }
+// Its name, sent with the index: the server opens the input by name, so a list
+// here that is older than the server's can't open another input at that index.
+function chosenName(){ const o=$('#device').selectedOptions[0]; return o && !o.dataset.missing ? o.dataset.name : null; }
 const MISSING_MIC='Your mic is not connected. Connect it, or pick another input.';
 async function arm(){
   const idx=chosenInput(), idle=parseInt($('#idle').value);
   if(idx===null){ $('#micStatus').textContent=MISSING_MIC; return; }
   $('#micStatus').textContent='opening BT link…';
-  const r=await api('/api/mic/arm',{device_index:idx, idle_timeout:idle, ...capBody()});
+  const r=await api('/api/mic/arm',{device_index:idx, device_name:chosenName(), idle_timeout:idle, ...capBody()});
   if(r.error){ $('#micStatus').innerHTML=`<span style="color:var(--bad)">mic error: ${escapeHtml(r.error)}</span>`; return; }
   armed=true; warmSr=r.samplerate; setArmUI();
   $('#micStatus').innerHTML = `mic armed ✓ · ${r.samplerate} Hz`
@@ -278,7 +281,7 @@ function renderLlm(llm){
   if(st==='loading') fixupPoll=setTimeout(refreshFixup, 1500);   // follow a warm-up until it settles
 }
 async function refreshFixup(){ try{ renderLlm(await api('/api/fixup')); }catch(e){} }
-$('#device')?.addEventListener('change', ()=>{ updateDualMicAvail(); if(chosenInput()===null) return; pushConfig({device_index:chosenInput(), channels:capBody().channels}); if(armed) arm(); pollBattery(); });
+$('#device')?.addEventListener('change', ()=>{ updateDualMicAvail(); if(chosenInput()===null) return; pushConfig({device_index:chosenInput(), device_name:chosenName(), channels:capBody().channels}); if(armed) arm(); pollBattery(); });
 
 // ── dual-mic (throat + air) capture ──
 function capBody(){
@@ -329,7 +332,7 @@ async function startRec(){
   if(recording) return;
   const idx=chosenInput();
   if(idx===null){ alert(MISSING_MIC); return; }
-  const r=await api('/api/record/start',{device_index:idx, ...capBody()});
+  const r=await api('/api/record/start',{device_index:idx, device_name:chosenName(), ...capBody()});
   if(r.error){ alert(r.error); return; }
   recording=true; $('#talk').classList.add('rec'); $('#talk').textContent='● Recording… release to stop';
 }
@@ -416,7 +419,7 @@ let dictOn=false;
 function setDictUI(){ const b=$('#dictBtn'); b.textContent = dictOn?'● Dictation ON — disable':'⌨︎ Enable global dictation'; b.classList.toggle('on',dictOn); }
 function dictConfigBody(){ return {hotkey:$('#hotkey').value, insert_mode:$('#insertMode').value,
   model:$('#model').value, context:$('#ctx').value, fixup:$('#llmFix').checked,
-  device_index:chosenInput(), ...capBody()}; }
+  device_index:chosenInput(), device_name:chosenName(), ...capBody()}; }
 // Push a config-only change to the server (enabled omitted → dictation state
 // unchanged). The server is the single source of truth; the menubar reflects it.
 // Send ONLY the field(s) the user just changed: posting the whole form would
@@ -424,6 +427,13 @@ function dictConfigBody(){ return {hotkey:$('#hotkey').value, insert_mode:$('#in
 // change another client (the menubar, a second tab) made since our last poll.
 async function pushConfig(fields){ try{ await api('/api/dictation', fields); }catch(e){} }
 let lastCfg=null;   // the last /api/dictation/status read
+let relisting=false;
+// Read the device list again (one read at a time), then run `then`.
+function relist(then){
+  if(relisting) return;
+  relisting=true;
+  loadDevices().then(then).catch(()=>{}).finally(()=>{ relisting=false; });
+}
 // While the configured mic is not connected, select a placeholder that names it,
 // so the page never shows (or arms, or records from) another input in its
 // place; choosing a real input replaces it. Removed once the mic is back.
@@ -456,8 +466,11 @@ function syncFromServer(c){
   // (it has a new index) before selecting it.
   const wasMissing=lastCfg && lastCfg.device_connected===false;
   lastCfg=c;
+  // The server's list has moved when its mic is not at that index in ours.
+  const opt=[...$('#device').options].find(o=>o.value===String(c.device));
+  const moved=c.device_name && (!opt || opt.dataset.name!==c.device_name);
   if(c.device_connected===false) showMissingMic(c);
-  else if(wasMissing){ showMissingMic(c); loadDevices().then(()=>set('#device', c.device)); }
+  else if(wasMissing || moved){ showMissingMic(c); relist(()=>set('#device', c.device)); }
   else set('#device', c.device);
   set('#hotkey', c.hotkey, true); set('#insertMode', c.insert_mode); set('#fusionMode', c.fusion_mode);
   const ctx=$('#ctx'); if(ctx && document.activeElement!==ctx && c.context!=null && ctx.value!==c.context) ctx.value=c.context;

@@ -62,20 +62,21 @@ def test_enable_names_the_servers_own_device_when_it_has_no_mic_name(menubar):
     # The index sent is the server's own, so nothing is reverted; the server
     # learns the mic's name from it.
     fresh = {"configured": True, "device": 5, "model": "set-by-the-web"}
-    assert menubar.enable_body(fresh, INPUTS, current=2) == {"enabled": True, "device_index": 5}
+    assert menubar.enable_body(fresh, INPUTS, current=2) \
+        == {"enabled": True, "device_index": 5, "device_name": "Stealth throat mic"}
 
 
 def test_enable_on_a_fresh_server_names_an_input_at_index_zero(menubar):
     inputs = [{"index": 0, "name": "MacBook Pro Microphone"}] + INPUTS
     assert menubar.enable_body({"configured": False, "device": 0}, inputs, current=None) \
-        == {"enabled": True, "device_index": 0}
+        == {"enabled": True, "device_index": 0, "device_name": "MacBook Pro Microphone"}
 
 
 def test_enable_supplies_a_device_only_when_the_servers_is_unusable(menubar):
     assert menubar.enable_body({"configured": False, "device": 0}, INPUTS, current=5) \
-        == {"enabled": True, "device_index": 5}
+        == {"enabled": True, "device_index": 5, "device_name": "Stealth throat mic"}
     assert menubar.enable_body({"configured": True, "device": 9}, INPUTS, current=None) \
-        == {"enabled": True, "device_index": 2}
+        == {"enabled": True, "device_index": 2, "device_name": "MacBook Pro Microphone"}
 
 
 # ── the server knows its mic by name; an index can move after a Bluetooth drop ──
@@ -100,3 +101,8 @@ def test_of_two_same_named_inputs_it_keeps_the_servers(menubar):
     twins = INPUTS + [{"index": 7, "name": "Stealth throat mic"}]
     status = {"configured": True, "device": 7, "device_name": "Stealth throat mic"}
     assert menubar.adopt_device(status, twins, current=2) == 7
+
+
+def test_input_name_reads_the_menus_own_list(menubar):
+    assert menubar.input_name(INPUTS, 5) == "Stealth throat mic"
+    assert menubar.input_name(INPUTS, 9) is None and menubar.input_name(INPUTS, None) is None

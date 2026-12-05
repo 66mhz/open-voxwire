@@ -151,6 +151,9 @@ when a mic comes or goes, so after every re-read the name is looked up again.
 A mic that is not in the list is reported as not connected (in
 `/api/dictation/status` and the menu bar) and nothing else is opened in its
 place; when it is back, the next press uses it without picking it again.
+Clients send the input's name with its index when they arm, record or pick
+it, and the server opens it by name, so a client list older than the server's
+can never open another input at that index.
 
 ### Platform layer (`voxwire/osplatform/`)
 

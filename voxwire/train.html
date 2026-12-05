@@ -261,7 +261,9 @@ async function loadMic() {
     || inputs.find(x => x.is_default) || inputs[0];
   if (!pick) { say("No microphone found. Connect one, then reload this page.", "bad"); return; }
   const same = Boolean(byName) || pick.index === d.device;
-  mic = {device_index: pick.index, channels: same ? (d.channels || 1) : 1,
+  // The name goes with the index: the server opens this input by name.
+  mic = {device_index: pick.index, device_name: pick.name,
+         channels: same ? (d.channels || 1) : 1,
          fusion_mode: d.fusion_mode || "fusion"};
   const dev = pick;
   const how = mic.channels === 2 ? `2 mics, ${mic.fusion_mode}` : "1 channel";

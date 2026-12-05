@@ -819,6 +819,27 @@ def _warm_dictation_mic() -> int:
         return ensure_warm(_dictation_device(), _dict["channels"])
 
 
+def _pick_by_name(index: int, name: str) -> int | None:
+    """The index of the input a client picked as (index, name) from its list,
+    which can be older than ours: a re-read moves indexes. The name decides;
+    None when no input in our list has it."""
+    return index if _input_name(index) == name else _input_index(name, prefer=index)
+
+
+def _warm_input(index: int, name: str | None, channels: int = 1) -> int:
+    """Warm the input a client picked. Without a name, the index as before.
+    With one, the name decides which index opens (see _pick_by_name), in one
+    lifecycle step so no re-read comes between; MicNotConnected when no input
+    has that name, rather than opening whatever now sits at the index."""
+    if not name:
+        return ensure_warm(index, channels)
+    with _life:
+        idx = _pick_by_name(index, name)
+        if idx is None:
+            raise MicNotConnected(name)
+        return ensure_warm(idx, channels)
+
+
 def _on_press(key) -> None:
     if not _dict["enabled"]:
         return
@@ -893,6 +914,7 @@ FusionMode = Annotated[str, AfterValidator(_known_fusion_mode)]
 
 class ArmReq(BaseModel):
     device_index: int
+    device_name: str | None = None    # the input's name in the client's list (see _warm_input)
     idle_timeout: int | None = None   # seconds; 0 = never auto-release
     channels: int = 1                 # 2 = dual-mic (throat ch0 + air ch1) from one device
     fusion_mode: FusionMode = "fusion"
@@ -900,6 +922,7 @@ class ArmReq(BaseModel):
 
 class DeviceReq(BaseModel):
     device_index: int
+    device_name: str | None = None
     channels: int = 1
     fusion_mode: FusionMode = "fusion"
 
@@ -951,7 +974,9 @@ def mic_arm(req: ArmReq) -> dict:
         _idle_timeout = max(0, req.idle_timeout)
     _warm["fusion_mode"] = req.fusion_mode
     try:
-        sr = ensure_warm(req.device_index, req.channels)
+        sr = _warm_input(req.device_index, req.device_name, req.channels)
+    except MicNotConnected as e:
+        return JSONResponse({"error": str(e)}, status_code=409)
     except Exception as e:
         return JSONResponse({"error": f"{type(e).__name__}: {e}"}, status_code=500)
     return {"ok": True, "samplerate": sr, "narrowband": sr < 16000,
@@ -976,7 +1001,9 @@ def mic_idle(body: dict) -> dict:
 def record_start(req: DeviceReq) -> dict:
     _warm["fusion_mode"] = req.fusion_mode
     try:
-        sr = ensure_warm(req.device_index, req.channels)  # auto-arms if released
+        sr = _warm_input(req.device_index, req.device_name, req.channels)  # auto-arms if released
+    except MicNotConnected as e:
+        return JSONResponse({"error": str(e)}, status_code=409)
     except Exception as e:
         return JSONResponse({"error": f"{type(e).__name__}: {e}"}, status_code=500)
     with _lock:
@@ -1655,6 +1682,7 @@ class DictationReq(BaseModel):
     context: str | None = None
     fixup: bool | None = None
     device_index: int | None = None
+    device_name: str | None = None         # the input's name in the client's list
     channels: int | None = None            # 2 = dual-mic (throat + air)
     fusion_mode: FusionMode | None = None  # fusion | throat | air
 
@@ -1705,6 +1733,12 @@ def dictation(req: DictationReq) -> dict:
                 return JSONResponse(
                     {"error": f"model {req.model} is not available on this host"},
                     status_code=409)
+        picked = req.device_index
+        if req.device_index is not None and req.device_name:
+            picked = _pick_by_name(req.device_index, req.device_name)
+            if picked is None:
+                return JSONResponse({"error": str(MicNotConnected(req.device_name))},
+                                    status_code=409)
         changes = {}
         if req.hotkey:                      # empty strings are ignored, not written
             changes["hotkey"] = req.hotkey
@@ -1716,12 +1750,13 @@ def dictation(req: DictationReq) -> dict:
             changes["context"] = req.context
         if req.fixup is not None:
             changes["fixup"] = req.fixup
-        if req.device_index is not None:
-            changes["device"] = req.device_index
-            # Remember the input by name too, from the list the client picked it
-            # from, so it is found again after its index shifts. An index the list
-            # has no input for keeps the old index-only behaviour.
-            changes["device_name"] = _input_name(req.device_index)
+        if picked is not None:
+            changes["device"] = picked
+            # Remember the input by name too, so it is found again after its index
+            # shifts. A client that names it is taken at its word (found above);
+            # otherwise the name comes from our list. An index the list has no
+            # input for keeps the old index-only behaviour.
+            changes["device_name"] = req.device_name or _input_name(picked)
             changes["device_connected"] = True
         if req.channels is not None:
             changes["channels"] = 2 if req.channels >= 2 else 1

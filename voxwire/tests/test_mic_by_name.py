@@ -311,3 +311,45 @@ def test_a_refresh_cannot_shift_the_index_between_finding_the_mic_and_opening_it
     monkeypatch.setattr(server, "_dictation_device", find_then_race)
     server._warm_dictation_mic()
     assert audio.opened[-1].name == MIC     # never the laptop mic at the old index
+
+
+# ── a client's pick is opened by name, even from an older list ──────────────
+def test_arming_a_pick_from_an_older_list_opens_it_by_name(audio):
+    audio.devices = [_dev(LAPTOP), _dev(MIC)]       # the client saw the mic at 0
+    r = client.post("/api/mic/arm", json={"device_index": 0, "device_name": MIC})
+    assert r.status_code == 200 and audio.opened[-1].name == MIC
+
+
+def test_arming_a_named_pick_that_is_gone_opens_nothing(audio):
+    audio.devices = [_dev(LAPTOP)]
+    r = client.post("/api/mic/arm", json={"device_index": 0, "device_name": MIC})
+    assert r.status_code == 409 and r.json()["error"] == "'Stealth BT5.0' is not connected"
+    assert audio.opened == []
+
+
+def test_arming_by_index_alone_still_works(audio):
+    audio.devices = [_dev(LAPTOP), _dev(MIC)]
+    assert client.post("/api/mic/arm", json={"device_index": 1}).status_code == 200
+    assert audio.opened[-1].name == MIC
+
+
+def test_recording_a_pick_from_an_older_list_opens_it_by_name(audio):
+    audio.devices = [_dev(LAPTOP), _dev(MIC)]
+    r = client.post("/api/record/start", json={"device_index": 0, "device_name": MIC})
+    assert r.status_code == 200 and audio.opened[-1].name == MIC
+
+
+def test_choosing_a_named_pick_stores_where_it_is_now(audio):
+    audio.devices = [_dev(LAPTOP), _dev(MIC)]
+    s = client.post("/api/dictation", json={"device_index": 0, "device_name": MIC}).json()
+    assert s["device"] == 1 and s["device_name"] == MIC
+
+
+def test_choosing_a_named_pick_that_is_gone_changes_nothing(audio):
+    audio.devices = [_dev(LAPTOP)]
+    before = client.get("/api/dictation/status").json()
+    r = client.post("/api/dictation", json={"device_index": 0, "device_name": MIC,
+                                            "hotkey": "f8"})
+    assert r.status_code == 409
+    after = client.get("/api/dictation/status").json()
+    assert after == before
