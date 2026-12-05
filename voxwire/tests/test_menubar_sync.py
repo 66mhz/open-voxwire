@@ -80,3 +80,9 @@ def test_enable_never_swaps_a_mic_the_server_knows_by_name(menubar):
     status = {"configured": True, "device": 9, "device_name": "Gone mic",
               "device_connected": False}
     assert menubar.enable_body(status, INPUTS, current=2) == {"enabled": True}
+
+
+def test_of_two_same_named_inputs_it_keeps_the_servers(menubar):
+    twins = INPUTS + [{"index": 7, "name": "Stealth throat mic"}]
+    status = {"configured": True, "device": 7, "device_name": "Stealth throat mic"}
+    assert menubar.adopt_device(status, twins, current=2) == 7

@@ -248,7 +248,9 @@ async function loadMic() {
   // the menu bar (menubar.adopt_device). Clips for training must come from the
   // mic you dictate with, so a mic that is not connected stops here.
   const named = d.configured && d.device_name;
-  const byName = named ? inputs.find(x => x.name === d.device_name) : null;
+  // Two inputs can share a name; the configured index decides between them.
+  const byName = named ? (inputs.find(x => x.index === d.device && x.name === d.device_name)
+                          || inputs.find(x => x.name === d.device_name)) : null;
   if (named && !byName) {
     mic = null;
     $("mic").textContent = `mic: ${d.device_name} (not connected)`;

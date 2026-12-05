@@ -63,9 +63,9 @@ def adopt_device(status: dict, inputs: list[dict], current: int | None) -> int |
     indexes = [d["index"] for d in inputs]
     name = status.get("device_name")
     if status.get("configured") and name:
-        match = next((d["index"] for d in inputs if d.get("name") == name), None)
-        if match is not None:
-            return match
+        matches = [d["index"] for d in inputs if d.get("name") == name]
+        if matches:     # two inputs can share a name; the server's index decides
+            return status.get("device") if status.get("device") in matches else matches[0]
         if status.get("device_connected") is False:
             return None
     dev = status.get("device")
