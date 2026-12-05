@@ -282,6 +282,11 @@ def test_the_web_page_arms_and_records_only_a_chosen_input():
         assert "chosenInput()" in body and "idx===null" in body, fn
     sync = html.split("function syncFromServer(c){", 1)[1].split("\n}", 1)[0]
     assert "showMissingMic(c)" in sync
+    # When the mic is back, the placeholder stays until the new list selects it.
+    assert "relist(()=>selectMic(lastCfg))" in sync
+    assert "showMissingMic(c); relist" not in sync
+    chosen = html.split("function chosenInput(){", 1)[1].split("}", 1)[0]
+    assert "if(relisting) return null" in chosen
 
 
 def test_the_training_page_stops_when_the_mic_is_not_connected():

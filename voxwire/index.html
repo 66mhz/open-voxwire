@@ -193,14 +193,18 @@ let recording=false, MODELS={}, PREROLL_MS=800, warmSr=null, armed=false;
 
 // The selected input's index, or null while the placeholder for a configured
 // mic that is not connected is selected (see showMissingMic).
-function chosenInput(){ const v=$('#device').value; return v==='' ? null : parseInt(v); }
+// Also null while the list is being read again (see relist): the selection
+// may be about to change.
+function chosenInput(){ if(relisting) return null; const v=$('#device').value; return v==='' ? null : parseInt(v); }
 // Its name, sent with the index: the server opens the input by name, so a list
 // here that is older than the server's can't open another input at that index.
 function chosenName(){ const o=$('#device').selectedOptions[0]; return o && !o.dataset.missing ? o.dataset.name : null; }
 const MISSING_MIC='Your mic is not connected. Connect it, or pick another input.';
+const RELISTING='Reading the device list again. Try again in a moment.';
+const noInputMsg=()=> relisting ? RELISTING : MISSING_MIC;
 async function arm(){
   const idx=chosenInput(), idle=parseInt($('#idle').value);
-  if(idx===null){ $('#micStatus').textContent=MISSING_MIC; return; }
+  if(idx===null){ $('#micStatus').textContent=noInputMsg(); return; }
   $('#micStatus').textContent='opening BT link…';
   const r=await api('/api/mic/arm',{device_index:idx, device_name:chosenName(), idle_timeout:idle, ...capBody()});
   if(r.error){ $('#micStatus').innerHTML=`<span style="color:var(--bad)">mic error: ${escapeHtml(r.error)}</span>`; return; }
@@ -331,7 +335,7 @@ async function meterLoop(){   // runs continuously; also syncs arm state (server
 async function startRec(){
   if(recording) return;
   const idx=chosenInput();
-  if(idx===null){ alert(MISSING_MIC); return; }
+  if(idx===null){ alert(noInputMsg()); return; }
   const r=await api('/api/record/start',{device_index:idx, device_name:chosenName(), ...capBody()});
   if(r.error){ alert(r.error); return; }
   recording=true; $('#talk').classList.add('rec'); $('#talk').textContent='● Recording… release to stop';
@@ -428,6 +432,15 @@ function dictConfigBody(){ return {hotkey:$('#hotkey').value, insert_mode:$('#in
 async function pushConfig(fields){ try{ await api('/api/dictation', fields); }catch(e){} }
 let lastCfg=null;   // the last /api/dictation/status read
 let relisting=false;
+// Select the configured mic by name in the current list (its index there wins
+// among same-named inputs), and only then drop the not-connected placeholder.
+function selectMic(c){
+  const el=$('#device'); if(!el || !c) return;
+  if(c.device_connected===false){ showMissingMic(c); return; }
+  const same=[...el.options].filter(o=>!o.dataset.missing && c.device_name && o.dataset.name===c.device_name);
+  const o=same.find(x=>x.value===String(c.device)) || same[0];
+  if(o){ o.selected=true; showMissingMic(c); updateDualMicAvail(); }
+}
 // Read the device list again (one read at a time), then run `then`.
 function relist(then){
   if(relisting) return;
@@ -469,8 +482,11 @@ function syncFromServer(c){
   // The server's list has moved when its mic is not at that index in ours.
   const opt=[...$('#device').options].find(o=>o.value===String(c.device));
   const moved=c.device_name && (!opt || opt.dataset.name!==c.device_name);
+  // Back or moved: keep the placeholder (and capture blocked) until the list is
+  // read again, then select the mic by name in that list.
   if(c.device_connected===false) showMissingMic(c);
-  else if(wasMissing || moved){ showMissingMic(c); relist(()=>set('#device', c.device)); }
+  else if(wasMissing || moved) relist(()=>selectMic(lastCfg));
+  else if($('#device').querySelector('option[data-missing]')) selectMic(c);
   else set('#device', c.device);
   set('#hotkey', c.hotkey, true); set('#insertMode', c.insert_mode); set('#fusionMode', c.fusion_mode);
   const ctx=$('#ctx'); if(ctx && document.activeElement!==ctx && c.context!=null && ctx.value!==c.context) ctx.value=c.context;
