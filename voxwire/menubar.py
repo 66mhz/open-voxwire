@@ -82,6 +82,23 @@ def input_name(inputs: list[dict], index: int | None) -> str | None:
     return next((d.get("name") for d in inputs if d["index"] == index), None)
 
 
+def arm_body(status: dict, inputs: list[dict], current: int | None) -> dict:
+    """The /api/mic/arm body. `status` must be FRESH. When dictation has a mic by
+    name, that mic (the server's own index and name, so the server opens it by
+    name wherever it is now), never whatever input sits at an index this menu
+    remembers; else the menu's device, named from its own list."""
+    name = status.get("device_name") if status.get("configured") else None
+    if name:
+        dev = status.get("device")
+        return {"device_index": dev if isinstance(dev, int) else 0, "device_name": name}
+    dev = adopt_device({}, inputs, current)
+    body = {"device_index": 0 if dev is None else dev}
+    named = input_name(inputs, dev)
+    if named:
+        body["device_name"] = named    # the server opens it by name
+    return body
+
+
 def enable_body(status: dict, inputs: list[dict], current: int | None) -> dict:
     """The /api/dictation body that switches dictation on. `status` must be FRESH
     (read just before the POST): the server owns the config, so only a device the
@@ -304,16 +321,14 @@ class VoxwireApp(rumps.App):
     def toggle_arm(self, sender):
         if sender.state:  # currently armed
             post("/api/mic/release", {})
-        elif self._missing_mic:
-            # Never arm another input in place of the configured mic.
-            rumps.notification("Voxwire", "", f"{self._missing_mic} is not connected")
         else:
-            dev = adopt_device({}, self._devices, self._cur_device)
-            body = {"device_index": 0 if dev is None else dev}
-            name = input_name(self._devices, dev)
-            if name:
-                body["device_name"] = name    # the server opens it by name
-            post("/api/mic/arm", body)
+            fresh = get("/api/dictation/status") or {}     # this menu's list may be behind
+            if fresh.get("device_connected") is False:
+                # Never arm another input in place of the configured mic.
+                name = fresh.get("device_name") or "your mic"
+                rumps.notification("Voxwire", "", f"{name} is not connected")
+                return
+            post("/api/mic/arm", arm_body(fresh, self._devices, self._cur_device))
 
     def pick_device(self, sender):
         self._cur_device = sender._device_index

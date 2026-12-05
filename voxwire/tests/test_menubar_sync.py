@@ -106,3 +106,18 @@ def test_of_two_same_named_inputs_it_keeps_the_servers(menubar):
 def test_input_name_reads_the_menus_own_list(menubar):
     assert menubar.input_name(INPUTS, 5) == "Stealth throat mic"
     assert menubar.input_name(INPUTS, 9) is None and menubar.input_name(INPUTS, None) is None
+
+
+
+# ── Arm sends dictation's own mic by name, never an index this menu remembers ──
+def test_arm_sends_the_servers_mic_by_name_not_the_menus_old_index(menubar):
+    fresh = {"configured": True, "device": 2, "device_name": "Stealth throat mic"}
+    assert menubar.arm_body(fresh, INPUTS, current=5) \
+        == {"device_index": 2, "device_name": "Stealth throat mic"}
+
+
+def test_arm_without_a_mic_name_sends_the_menus_device_named(menubar):
+    assert menubar.arm_body({}, INPUTS, current=5) \
+        == {"device_index": 5, "device_name": "Stealth throat mic"}
+    assert menubar.arm_body({"configured": False, "device_name": "x"}, INPUTS, current=None) \
+        == {"device_index": 2, "device_name": "MacBook Pro Microphone"}
