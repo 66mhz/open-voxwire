@@ -56,8 +56,18 @@ def adopt_device(status: dict, inputs: list[dict], current: int | None) -> int |
     """The input device the menu should use: the server's device when a client
     has configured it and it is a real input here, else the current one, else
     the first input. The server's unconfigured default (0) is a placeholder that
-    may not even be an input device, so it is never adopted."""
+    may not even be an input device, so it is never adopted. The server knows its
+    mic by name, and an index can point at another device after a Bluetooth mic
+    drops and comes back, so the name decides when there is one; a mic that is
+    not connected gets no tick at all."""
     indexes = [d["index"] for d in inputs]
+    name = status.get("device_name")
+    if status.get("configured") and name:
+        matches = [d["index"] for d in inputs if d.get("name") == name]
+        if matches:     # two inputs can share a name; the server's index decides
+            return status.get("device") if status.get("device") in matches else matches[0]
+        if status.get("device_connected") is False:
+            return None
     dev = status.get("device")
     if status.get("configured") and dev in indexes:
         return dev
@@ -66,15 +76,46 @@ def adopt_device(status: dict, inputs: list[dict], current: int | None) -> int |
     return indexes[0] if indexes else current
 
 
+def input_name(inputs: list[dict], index: int | None) -> str | None:
+    """The name of the input at `index` in this list. Sent with the index so the
+    server opens that input even if its own list has moved on since."""
+    return next((d.get("name") for d in inputs if d["index"] == index), None)
+
+
+def arm_body(status: dict, inputs: list[dict], current: int | None) -> dict:
+    """The /api/mic/arm body. `status` must be FRESH. When dictation has a mic by
+    name, that mic (the server's own index and name, so the server opens it by
+    name wherever it is now), never whatever input sits at an index this menu
+    remembers; else the menu's device, named from its own list."""
+    name = status.get("device_name") if status.get("configured") else None
+    if name:
+        dev = status.get("device")
+        return {"device_index": dev if isinstance(dev, int) else 0, "device_name": name}
+    dev = adopt_device({}, inputs, current)
+    body = {"device_index": 0 if dev is None else dev}
+    named = input_name(inputs, dev)
+    if named:
+        body["device_name"] = named    # the server opens it by name
+    return body
+
+
 def enable_body(status: dict, inputs: list[dict], current: int | None) -> dict:
     """The /api/dictation body that switches dictation on. `status` must be FRESH
     (read just before the POST): the server owns the config, so only a device the
     server lacks a usable value for is sent — never the menu's cached model or
-    device, which may be a poll behind and would revert another client's change."""
+    device, which may be a poll behind and would revert another client's change.
+    A server with no mic name yet is sent the device even when its index is the
+    same, so it learns the name and can find the mic after an index shift; the
+    index sent is then the server's own, so nothing is reverted."""
     body: dict = {"enabled": True}
+    if status.get("configured") and status.get("device_name"):
+        return body        # the server finds its own mic by name, connected or not
     dev = adopt_device(status, inputs, current)
-    if dev is not None and dev != status.get("device"):
+    if dev is not None and (dev != status.get("device") or not status.get("device_name")):
         body["device_index"] = dev
+        name = input_name(inputs, dev)
+        if name:
+            body["device_name"] = name
     return body
 
 
@@ -159,6 +200,7 @@ class VoxwireApp(rumps.App):
         self._devices = []
         self._models = {}
         self._cur_device = None
+        self._missing_mic = None     # the configured mic's name while it is not connected
         self._cur_model = None
         self._tick_count = 0
 
@@ -211,13 +253,22 @@ class VoxwireApp(rumps.App):
         self.m_arm.state = 1 if armed else 0
 
         d = get("/api/dictation/status") or {}
-        self.m_dictation.title = (f"Global dictation: on ({d.get('hotkey','?')})"
+        self._missing_mic = (d.get("device_name") or "your mic"
+                             if d.get("device_connected") is False else None)
+        missing = f" · {self._missing_mic} not connected" if self._missing_mic else ""
+        self.m_dictation.title = (f"Global dictation: on ({d.get('hotkey','?')}){missing}"
                                   if d.get("enabled") else "Global dictation: off")
         self.m_dictation.state = 1 if d.get("enabled") else 0
 
         # Reflect the server's live config so the menubar tracks the web (and any
         # other client). The server owns the config; the menu is just a view of it.
         nm = d.get("model")
+        name = d.get("device_name")
+        if (name and d.get("device_connected") is not False
+                and input_name(self._devices, d.get("device")) != name):
+            # The server's list has moved (its mic has a new index): read it
+            # again before ticking or arming from this one.
+            self.refresh_devices_models()
         nd = adopt_device(d, self._devices, self._cur_device)
         if (nm is not None and nm != self._cur_model) or nd != self._cur_device:
             if nm is not None:
@@ -243,6 +294,7 @@ class VoxwireApp(rumps.App):
             tag = " ★IASUS" if "IASUS" in dev.get("tags", []) else ""
             it = rumps.MenuItem(f'{dev["name"]}{tag}', callback=self.pick_device)
             it._device_index = dev["index"]
+            it._device_name = dev["name"]
             it.state = 1 if dev["index"] == self._cur_device else 0
             self.m_device[it.title] = it
         _clear_submenu(self.m_model)
@@ -270,13 +322,19 @@ class VoxwireApp(rumps.App):
         if sender.state:  # currently armed
             post("/api/mic/release", {})
         else:
-            dev = adopt_device({}, self._devices, self._cur_device)
-            post("/api/mic/arm", {"device_index": 0 if dev is None else dev})
+            fresh = get("/api/dictation/status") or {}     # this menu's list may be behind
+            if fresh.get("device_connected") is False:
+                # Never arm another input in place of the configured mic.
+                name = fresh.get("device_name") or "your mic"
+                rumps.notification("Voxwire", "", f"{name} is not connected")
+                return
+            post("/api/mic/arm", arm_body(fresh, self._devices, self._cur_device))
 
     def pick_device(self, sender):
         self._cur_device = sender._device_index
-        post("/api/dictation", {"device_index": sender._device_index})  # shared config
-        post("/api/mic/arm", {"device_index": sender._device_index})
+        pick = {"device_index": sender._device_index, "device_name": sender._device_name}
+        post("/api/dictation", pick)  # shared config; the server finds it by name
+        post("/api/mic/arm", pick)
         self.refresh_devices_models()
 
     def pick_model(self, sender):
